@@ -109,6 +109,22 @@ export default async function run() {
   check(tiles >= 3, `${tiles} dashboard tiles computed on device`, `only ${tiles} tiles`);
   await returning.screenshot({ path: `${SHOTS}/local-dashboard.png`, fullPage: true });
 
+  step('It does not offer a login that could not be used');
+  // A key issued on-device would be a key to nothing: there is no server for a
+  // second phone to present it to. The screen has to say that rather than take
+  // the owner through issuing one and let them find out when they hand it over.
+  await returning.goto(`${WEB}/team.html?api=`);
+  await returning.waitForSelector('#logins-card:not([hidden])', { timeout: 30000 });
+  check(await returning.locator('#add-login-btn').isHidden(),
+    'no "give someone a login" button with nothing to sign in to',
+    'on-device mode offered to issue a login key');
+  const loginsCard = await returning.textContent('#logins-card');
+  check(/nothing to sign in to/i.test(loginsCard), 'and it says why',
+    `no explanation given: ${loginsCard.replace(/\s+/g, ' ').slice(0, 140)}`);
+  check(!/Worker's own owner key/.test(loginsCard),
+    'without talking about a Worker that is not there',
+    'on-device mode described a Worker key');
+
   /* ------------------------------------- still local, but with AI connected */
 
   step('Point Settings at the paste-in AI worker');

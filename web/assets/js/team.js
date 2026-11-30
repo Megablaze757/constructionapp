@@ -1,5 +1,5 @@
 import './pwa.js';
-import { api, requireSession, signOut, allowed, price, formatDate, esc, ApiError } from './api.js';
+import { api, requireSession, signOut, allowed, isLocal, price, formatDate, esc, ApiError } from './api.js';
 
 const $ = (id) => document.getElementById(id);
 let people = [];
@@ -165,6 +165,21 @@ boot();
  * needs no password. A login is for whoever does the paperwork.
  */
 async function loadLogins() {
+  // On-device there is no server for a second person to sign in to, so a key
+  // issued here could not be used from another phone. Saying that is better
+  // than hiding the card and leaving the owner to find out by handing one over.
+  if (isLocal()) {
+    $('logins-card').hidden = false;
+    $('add-login-btn').hidden = true;
+    $('logins').innerHTML = '<div class="card-body muted">Nobody else can sign in, '
+      + 'because there is nothing to sign in to — your quotes and jobs are in this '
+      + 'browser, on this device.</div>';
+    $('logins-note').innerHTML = 'Connect a server in <a href="index.html">Settings</a> '
+      + 'and this is where you give your office their own logins, each one with its own '
+      + 'key you can turn off without disturbing anyone else.';
+    return;
+  }
+
   try {
     const d = await api.listUsers();
     logins = d.users;
@@ -172,9 +187,14 @@ async function loadLogins() {
     $('logins-card').hidden = false;
     renderLogins(d.you);
   } catch (err) {
-    // Not fatal: the rest of the Team screen is still useful.
+    // Not fatal: the rest of the Team screen is still useful. A 503 here is the
+    // Worker saying the accounts migration has not been applied — that is a
+    // setup step with a sentence that fixes it, so it is shown as given.
     $('logins-card').hidden = false;
-    $('logins').innerHTML = `<div class="card-body muted">Could not load logins: ${esc(err.message)}</div>`;
+    $('add-login-btn').hidden = true;
+    const setup = err instanceof ApiError && err.status === 503;
+    $('logins').innerHTML = `<div class="card-body"><div class="notice notice-${setup ? 'warn' : 'bad'}">`
+      + `${setup ? '' : '<strong>Could not load logins.</strong> '}${esc(err.message)}</div></div>`;
   }
 }
 
