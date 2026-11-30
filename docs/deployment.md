@@ -121,8 +121,8 @@ do it on every push, alongside the API Worker.
 
 The file is generated from `worker/src/schema.js` and `worker/src/groq.js`, and CI
 fails if it drifts from them — so the guardrails in it are the same ones the full
-Worker enforces, not a simplified copy. To run it locally:
-`GROQ_BASE_URL=http://127.0.0.1:8799/openai/v1 GROQ_API_KEY=stub npm run ai`.
+Worker enforces, not a simplified copy. To run it locally: `npm run ai`, which
+points at the Groq stub on :8799 by default so it works with no key.
 
 ---
 
@@ -243,11 +243,13 @@ Redeploy with `npm run deploy`.
 
 ## 5. First run
 
-1. Open your Pages URL.
-2. **Settings** → paste the `OWNER_TOKEN` → Save. It is stored in that browser's
-   `localStorage` only.
+1. Open your Pages URL. You will land on the sign-in page.
+2. Paste the `OWNER_TOKEN` as your access key. It is stored in that browser's
+   `localStorage` only, and is checked against the Worker before it is kept.
 3. Fill in a client and site, pick **Domestic Scaffold Erect**, **Start quote**.
 4. Describe the job, **Generate Draft with AI**, confirm the flagged lines, **Send**.
+5. **Team** → *Who can sign in* → give anyone else their own login rather than
+   handing out `OWNER_TOKEN`. See [Logins](#logins) below.
 
 If the top of the screen says *running in this browser*, the site did not reach the
 Worker. Check `API_BASE`, then `ALLOWED_ORIGINS` on the Worker — a CORS rejection
@@ -261,6 +263,38 @@ draft and re-enter what matters — or keep using it and deploy the Worker for t
 next job. The app never silently switches between the two: once a Worker has
 answered, a later failure is reported as a fault rather than quietly falling back to
 a different database.
+
+---
+
+## Logins
+
+Everyone who uses the dashboard signs in with their own key. Issue them on
+**Team** → *Who can sign in*; the key is shown once and only its hash is stored,
+so if it is lost you issue a new one rather than look the old one up.
+
+| Role | Can | Cannot |
+| --- | --- | --- |
+| `owner` | everything | — |
+| `office` | quotes, jobs, invoices, site logs, people | change rates or templates; issue logins |
+| `viewer` | read everything | change anything |
+
+The table that decides this lives in one place, `worker/src/auth.js`, and the
+Worker derives what each request needs from its method and resource — so a route
+added later is covered by default rather than by remembering to guard it.
+
+Three things worth knowing before you hand one out:
+
+- **`OWNER_TOKEN` is not in the list.** You are signed in with the Worker's own
+  secret, not an account, so nothing you turn off on this screen can lock you out.
+- **Turning a login off takes effect on the next request** — no redeploy, no
+  restart. The person is told their login was turned off rather than given a blank
+  refusal, so they ring you instead of assuming they mistyped.
+- **Re-issuing a key kills the old one immediately** and keeps the same person, so
+  their name stays on the work they have already done.
+
+People on site do not need a login at all. Send them their **crew link** from the
+same screen: it is scoped to one person, needs no password, and shows only their
+own jobs and tasks.
 
 ---
 
@@ -294,8 +328,10 @@ npm run ai                          # the paste-in worker  http://127.0.0.1:8790
 npm run web                         # the site             http://127.0.0.1:8788
 ```
 
-Open <http://127.0.0.1:8788>, set the owner token to `dev-owner-token` in Settings.
-Add `?api=&local=1` to any page to see it with no Worker at all.
+Open <http://127.0.0.1:8788>. Sign in at `login.html` with `dev-owner-token` —
+the Worker's built-in owner key. Add `?api=&local=1` to any page to see it with
+no Worker at all; local mode needs no sign-in, because the database is the
+browser.
 
 `npm run ai` runs [`worker/paste/ai-worker.js`](../worker/paste/ai-worker.js) — the
 exact file you paste into the dashboard — on Node, so a mistake in it surfaces here
@@ -306,8 +342,8 @@ The stub returns the worked example from
 and asserts that the Worker actually sent structured-output constraints. Run it
 with `STUB_MODE=bad` to watch a contract-violating draft get rejected.
 
-To use the real Groq locally, drop `GROQ_BASE_URL` and put a real key
-in `GROQ_API_KEY`.
+To use the real Groq locally, override both: `GROQ_BASE_URL=https://api.groq.com/openai/v1
+GROQ_API_KEY=gsk_... npm run ai`.
 
 ### Tests
 
@@ -409,9 +445,19 @@ firing, so running it often is safe.
   listing endpoint, so a link cannot be enumerated. A draft quote returns 404 on
   the public route — the same response as a nonexistent token, so the endpoint
   cannot be used to probe which tokens are real.
-- **The owner token is a single shared secret**, which is right for a one-owner
-  business and *not* right for a team. Per-user accounts are the obvious next step
-  before more than one person holds it.
+- **`OWNER_TOKEN` is the built-in owner key**, and still a single shared secret.
+  It exists so a broken `users` table cannot lock a business out of its own data,
+  and it is the right thing for one owner on one phone. For anyone else, issue a
+  per-person login instead — see [Logins](#logins). Each one can be turned off on
+  its own, and `OWNER_TOKEN` keeps working whatever you do to them.
+- **Keys are stored hashed.** The `users` table holds a SHA-256 of each key and
+  never the key itself, so a copy of the database — which in local mode is a file
+  you can email yourself — is not a set of working credentials. A key is shown
+  once, when it is issued, and cannot be read back.
+- **A login is not a sandbox.** `office` cannot change rates, templates or logins,
+  and `viewer` cannot change anything — but both can read everything, including
+  every client's details and every job's costs. These roles divide up who can
+  *act*, not who can *see*.
 - **Prices are never accepted from a client.** Everything is recomputed server-side
   from the price book on every write, so a tampered request cannot set its own
   price.

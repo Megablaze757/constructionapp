@@ -1,6 +1,7 @@
 import './pwa.js';
 import {
-  api, ready, isLocal, ownerToken, API_BASE, price, titleCase, formatDate, esc, ApiError,
+  api, requireSession, session, signOut, isLocal, API_BASE,
+  price, titleCase, formatDate, esc, ApiError,
 } from './api.js';
 
 const $ = (id) => document.getElementById(id);
@@ -21,9 +22,14 @@ const AI_BASE_KEY = 'builderos.aiBase';
 const AI_TOKEN_KEY = 'builderos.aiToken';
 
 $('settings-btn').addEventListener('click', async () => {
-  const running = await ready();
+  const who = await session().catch(() => null);
   $('api-base-display').value = API_BASE || '(no Worker — running in this browser)';
-  $('owner-token').value = ownerToken.get();
+  // Signing in happens on login.html, which is the only place a key is typed.
+  // Settings says who this device is, and offers the way out.
+  $('signed-in-row').hidden = isLocal();
+  $('signed-in-name').textContent = who
+    ? `${who.you.name} — ${who.you.role}`
+    : 'Not signed in';
   $('ai-base').value = localStorage.getItem(AI_BASE_KEY) || '';
   $('ai-token').value = localStorage.getItem(AI_TOKEN_KEY) || '';
   $('backup-section').hidden = !isLocal();
@@ -31,8 +37,8 @@ $('settings-btn').addEventListener('click', async () => {
     ? 'Nothing is deployed, so BuilderOS is running in this browser and storing everything on '
       + 'this device. Deploy the Worker and set its URL to share the data, send client links '
       + 'and give crew their own pages.'
-    : `Talking to your Cloudflare Worker. The owner token is the <code>OWNER_TOKEN</code> secret
-       you set on it, and is stored only in this browser.${running ? '' : ' Paste it below to start.'}`;
+    : 'Talking to your Cloudflare Worker. Each person who uses the dashboard signs in '
+      + 'with their own key, which the owner issues on the <a href="team.html">Team screen</a>.';
   dialog.showModal();
 });
 
@@ -258,7 +264,6 @@ Everything currently on this device will be replaced. `
 
 dialog.addEventListener('close', () => {
   if (dialog.returnValue !== 'save') return;
-  ownerToken.set($('owner-token').value.trim());
   // Stored here rather than in config.js so it survives a redeploy of the site
   // and can be set from a phone, which is where most of this gets used.
   for (const [key, id] of [[AI_BASE_KEY, 'ai-base'], [AI_TOKEN_KEY, 'ai-token']]) {
@@ -272,11 +277,9 @@ dialog.addEventListener('close', () => {
 /* ------------------------------------------------------------------ boot */
 
 async function boot() {
-  // In local mode there is no Worker and no token to paste — ready() settles
-  // that first, and only then is a missing token actually a problem.
-  if (!await ready()) {
-    return showBanner('warn', '<strong>Owner token needed.</strong> Open Settings and paste the <code>OWNER_TOKEN</code> you set on the Worker.');
-  }
+  // Local mode mints its own key, so this only redirects when there really is
+  // a Worker to sign in to.
+  if (!await requireSession()) return;
 
   clearBanner();
   await Promise.all([loadTemplates(), loadQuotes(), loadSuggestions()]);
@@ -394,7 +397,8 @@ Please review and let me know if you have any questions!`;
 
 function reportError(err) {
   if (err instanceof ApiError && err.status === 401) {
-    showBanner('bad', '<strong>Token rejected.</strong> Check the owner token in Settings.');
+    signOut();
+    showBanner('bad', '<strong>That login is no longer accepted.</strong> <a href="login.html">Sign in again</a>.');
   } else {
     showBanner('bad', `<strong>Error.</strong> ${esc(err.message)}`);
   }

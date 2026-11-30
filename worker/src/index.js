@@ -7,7 +7,8 @@
  *           never cost, never margin, never the AI's notes to the owner.
  */
 
-import { json, fail, requireOwner, corsHeaders, newId, randomToken } from './http.js';
+import { json, fail, corsHeaders, newId, randomToken } from './http.js';
+import { authenticate, can, required, hashToken, ROLES, CAPABILITIES } from './auth.js';
 import { priceLine, totalQuote, sendBlockers, money } from './pricing.js';
 import { requestDraft, aiConfigured } from './groq.js';
 import { ruleDraft } from './rule-draft.js';
@@ -96,13 +97,52 @@ export default {
 /* ------------------------------------------------------------------ owner */
 
 async function ownerRoutes(path, request, env, ctxo) {
-  const authError = requireOwner(request, env);
-  if (authError) return fail(401, authError, {}, ctxo);
-
   const D1 = env.DB;
   const seg = path.split('/').filter(Boolean); // ['api', ...]
   const [, resource, id, action, subId] = seg;
   const method = request.method;
+
+  const who = await authenticate(request, env, D1);
+  if (!who.ok) return fail(401, who.error, {}, ctxo);
+
+  // What this request needs, derived from the method and the resource — see
+  // auth.js. A 403 says plainly which role is missing rather than pretending
+  // the route does not exist, because the person is signed in and the answer
+  // they need is "ask the owner", not "try again".
+  const need = required(method, resource);
+  if (!can(who.actor, need)) {
+    return fail(403, `Your ${who.actor.role} login cannot do that. ${
+      need === 'money' ? 'Changing rates and templates is the owner\'s.' :
+      need === 'admin' ? 'Managing logins is the owner\'s.' :
+      'Ask the owner for an office login.'}`, { need, role: who.actor.role }, ctxo);
+  }
+
+  // Carried so writes can record who made them.
+  ctxo.actor = who.actor;
+
+  /**
+   * Who am I, and what may I do?
+   *
+   * The screens need this for an honest reason: a button that is going to come
+   * back 403 should not be offered. Capabilities are sent rather than the role
+   * alone so the UI gates on the same table the server enforces, instead of a
+   * second copy of it in JavaScript that can drift.
+   *
+   * It is also how signing in is checked — login.html calls this with the key
+   * that was typed and keeps it only if this answers.
+   */
+  if (resource === 'me' && method === 'GET') {
+    // Only here, not on every request: this is the one call each screen makes
+    // on load, so it marks "last opened the app" without a write per API call.
+    if (!who.actor.built_in && D1) {
+      await D1.prepare("UPDATE users SET last_seen_at = datetime('now') WHERE id = ?1")
+        .bind(who.actor.id).run();
+    }
+    return json({
+      you: who.actor,
+      capabilities: CAPABILITIES[who.actor.role] || [],
+    }, ctxo);
+  }
 
   if (resource === 'templates' && !id && method === 'GET') {
     return json({ templates: await db.getTemplates(D1) }, ctxo);
@@ -245,6 +285,85 @@ async function ownerRoutes(path, request, env, ctxo) {
     };
     await db.createTemplate(D1, tpl);
     return json({ template: tpl }, { ...ctxo, status: 201 });
+  }
+
+  /* ------------------------------------------------------------- accounts */
+
+  if (resource === 'users' && !id && method === 'GET') {
+    const { results } = await D1.prepare(
+      `SELECT u.id, u.name, u.role, u.active, u.created_at, u.last_seen_at, p.name AS person_name
+         FROM users u LEFT JOIN people p ON p.id = u.person_id
+        ORDER BY u.active DESC, u.name`,
+    ).all();
+    return json({
+      users: (results ?? []).map((u) => ({ ...u, active: !!u.active })),
+      roles: ROLES,
+      // The owner is signed in with the Worker's own token rather than an
+      // account, so they do not appear in the list and cannot lock themselves
+      // out by revoking one.
+      you: ctxo.actor,
+    }, ctxo);
+  }
+
+  if (resource === 'users' && !id && method === 'POST') {
+    const body = await readJson(request);
+    const name = String(body.name || '').trim();
+    const role = String(body.role || '').trim();
+    if (!name) return fail(400, 'A name is required — the log says who did what, so it has to be a person.', {}, ctxo);
+    if (!ROLES.includes(role)) return fail(400, `Role must be one of: ${ROLES.join(', ')}.`, {}, ctxo);
+
+    // Shown once, here, and never again: only its hash is stored.
+    const token = randomToken();
+    const user = {
+      id: newId('usr'),
+      person_id: body.person_id || null,
+      name,
+      role,
+    };
+    await D1.prepare(
+      'INSERT INTO users (id, person_id, name, role, token_hash) VALUES (?1,?2,?3,?4,?5)',
+    ).bind(user.id, user.person_id, user.name, user.role, await hashToken(token)).run();
+
+    return json({
+      user: { ...user, active: true },
+      token,
+      note: 'Copy this now — it is stored only as a hash and cannot be shown again. '
+        + 'Issue a new one if it is lost.',
+    }, { ...ctxo, status: 201 });
+  }
+
+  if (resource === 'users' && id && method === 'PATCH') {
+    const body = await readJson(request);
+    const sets = [];
+    const binds = [id];
+    if (body.name !== undefined) { binds.push(String(body.name).trim()); sets.push(`name = ?${binds.length}`); }
+    if (body.role !== undefined) {
+      if (!ROLES.includes(body.role)) return fail(400, `Role must be one of: ${ROLES.join(', ')}.`, {}, ctxo);
+      binds.push(body.role); sets.push(`role = ?${binds.length}`);
+    }
+    if (body.active !== undefined) { binds.push(body.active ? 1 : 0); sets.push(`active = ?${binds.length}`); }
+    if (!sets.length) return fail(400, 'Nothing to change.', {}, ctxo);
+
+    const res = await D1.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?1`).bind(...binds).run();
+    if (!res.meta?.changes) return fail(404, 'No such login.', {}, ctxo);
+    const row = await D1.prepare('SELECT id, name, role, active FROM users WHERE id = ?1').bind(id).first();
+    return json({ user: { ...row, active: !!row.active } }, ctxo);
+  }
+
+  /** Re-issue. The old token stops working the moment this returns. */
+  if (resource === 'users' && id && action === 'token' && method === 'POST') {
+    const token = randomToken();
+    const res = await D1.prepare('UPDATE users SET token_hash = ?2, active = 1 WHERE id = ?1')
+      .bind(id, await hashToken(token)).run();
+    if (!res.meta?.changes) return fail(404, 'No such login.', {}, ctxo);
+    return json({ token, note: 'The previous token stopped working just now.' }, ctxo);
+  }
+
+  if (resource === 'users' && id && method === 'DELETE') {
+    // Deactivated rather than deleted, so the name on past work still resolves.
+    const res = await D1.prepare('UPDATE users SET active = 0 WHERE id = ?1').bind(id).run();
+    if (!res.meta?.changes) return fail(404, 'No such login.', {}, ctxo);
+    return json({ deactivated: id }, ctxo);
   }
 
   if (resource === 'pricebook' && method === 'GET') {

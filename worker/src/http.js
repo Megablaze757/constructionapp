@@ -48,14 +48,10 @@ export function safeEqual(a = '', b = '') {
   return diff === 0;
 }
 
-/** Owner endpoints require the shared owner token. */
-export function requireOwner(request, env) {
-  const expected = env.OWNER_TOKEN;
-  if (!expected) return 'Worker has no OWNER_TOKEN configured.';
-  const header = request.headers.get('Authorization') || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-  return safeEqual(token, expected) ? null : 'Unauthorized.';
-}
+// Authentication itself lives in auth.js. A single shared OWNER_TOKEN could not
+// be revoked for one person, and attributed every action in the log to "the
+// owner" whoever had actually done it. It is still accepted there, as the
+// built-in owner, so a broken users table cannot lock a business out.
 
 const ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789'; // no look-alike characters
 

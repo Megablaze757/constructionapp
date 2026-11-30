@@ -82,9 +82,14 @@
     <label>Cloud Server Endpoint
       <input type="text" id="api-base-display" placeholder="https://your-cloud-server.com" readonly>
     </label>
-    <label>Security Access Token
-      <input type="text" id="owner-token" placeholder="Enter your access passkey" autocomplete="off">
-    </label>
+    <div class="total-row" id="signed-in-row">
+      <span class="label">Signed in as</span>
+      <span class="value" id="signed-in-name">—</span>
+    </div>
+    <div class="btn-row">
+      <a class="btn" href="login.html">Sign in / switch user</a>
+      <a class="btn" href="team.html">Manage who can sign in</a>
+    </div>
 
     <h2>AI Estimating Engine</h2>
     <p class="muted">

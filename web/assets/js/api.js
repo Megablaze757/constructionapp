@@ -235,6 +235,17 @@ async function request(path, { method = 'GET', body, auth = true } = {}) {
 
 export const api = {
   health: () => request('/health', { auth: false }),
+
+  /** Who this device is signed in as, and what that login may do. */
+  me: () => request('/api/me'),
+
+  // Accounts. Owner only — every one of these needs the `admin` capability,
+  // so the screens that call them are gated on `allowed('admin')` first.
+  listUsers: () => request('/api/users'),
+  createUser: (u) => request('/api/users', { method: 'POST', body: u }),
+  patchUser: (id, u) => request(`/api/users/${id}`, { method: 'PATCH', body: u }),
+  reissueToken: (id) => request(`/api/users/${id}/token`, { method: 'POST' }),
+  deactivateUser: (id) => request(`/api/users/${id}`, { method: 'DELETE' }),
   templates: () => request('/api/templates'),
   templateSuggestions: () => request('/api/templates/suggestions'),
   createTemplate: (tpl) => request('/api/templates', { method: 'POST', body: tpl }),
@@ -359,6 +370,80 @@ export const api = {
     await local.restore(bytes);
   },
 };
+
+/* ----------------------------------------------------------------- session */
+
+/**
+ * Who is signed in on this device.
+ *
+ * Resolved once per page and shared, because every screen wants it and it is a
+ * network call. A stored key that the server rejects is cleared here rather
+ * than left to fail on each subsequent call: the only useful thing to do with a
+ * key that no longer works is to stop using it and say so.
+ *
+ * In local mode this always answers as the owner — the backend is this browser,
+ * and there is no second person to authorise against.
+ *
+ * @returns {Promise<{you: {id, name, role, built_in?: boolean},
+ *                    capabilities: string[]} | null>} null when not signed in.
+ */
+let sessionPromise = null;
+
+export function session() {
+  if (!sessionPromise) sessionPromise = resolveSession();
+  return sessionPromise;
+}
+
+async function resolveSession() {
+  await mode();
+  if (!local && !(API_BASE && ownerToken.get())) return null;
+  try {
+    return await api.me();
+  } catch (err) {
+    // 401 means the key is wrong, revoked or for a different Worker. Anything
+    // else — offline, CORS, the Worker down — is not the key's fault, so it is
+    // left in place and the screen's own error handling reports it.
+    if (err instanceof ApiError && err.status === 401) {
+      ownerToken.clear();
+      return null;
+    }
+    throw err;
+  }
+}
+
+/** Forget this device's key and the cached session. */
+export function signOut() {
+  ownerToken.clear();
+  sessionPromise = null;
+}
+
+/**
+ * True if the signed-in login holds `capability`.
+ *
+ * Used to decide whether to offer an action at all. It is a courtesy, not the
+ * boundary — the Worker enforces the same table and will refuse regardless, so
+ * a stale answer here costs a clear 403 rather than an unauthorised write.
+ */
+export async function allowed(capability) {
+  const s = await session();
+  return !!s && s.capabilities.includes(capability);
+}
+
+/**
+ * Send an unauthenticated visitor to sign in.
+ *
+ * Returns the session when there is one, so a screen can write
+ * `const s = await requireSession(); if (!s) return;` and stop drawing.
+ */
+export async function requireSession() {
+  const s = await session();
+  if (!s) {
+    const back = location.pathname.split('/').pop() + location.search;
+    location.replace(`login.html?next=${encodeURIComponent(back)}`);
+    return null;
+  }
+  return s;
+}
 
 /* ------------------------------------------------------------------ client */
 

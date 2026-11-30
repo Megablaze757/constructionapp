@@ -767,34 +767,37 @@ input:disabled, select:disabled, textarea:disabled {
 
 .quote-row:last-child, .quote-item:last-child { border-bottom: 0; }
 
-/* ============================================================== PIN login */
+/* ================================================================= Logins */
 
-.pin-display { display: flex; gap: var(--s3); justify-content: center; padding: var(--s4) 0; }
-
-.pin-dot {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  border: 2px solid var(--line-light);
+/* One row per login on the Team screen: who they are, what they may do, and
+   the three things the owner can do about it. */
+.login-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--s2) var(--s3);
+  align-items: center;
+  padding: var(--s3) var(--s4);
+  border-bottom: 1px solid var(--line);
 }
 
-.pin-dot.filled { background: var(--brand); border-color: var(--brand); }
+.login-row:last-child { border-bottom: 0; }
+.login-row[data-off] { opacity: 0.6; }
+.login-name { font-weight: 600; }
+.login-meta { font-size: var(--t-sm); color: var(--ink-3); }
+.login-row .btn-row { grid-column: 1 / -1; }
 
-.keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s2); }
-
-.keypad-btn {
-  min-height: 64px;
-  font: inherit;
-  font-size: var(--t-xl);
-  font-weight: 600;
-  color: var(--ink);
-  background: var(--surface-2);
-  border: 1px solid var(--line-light);
+/* A minted key, shown once. Monospaced and selectable because the whole job of
+   this box is to be copied correctly. */
+.key-reveal {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--t-sm);
+  word-break: break-all;
+  user-select: all;
+  padding: var(--s3);
+  border: 1px dashed var(--line-light);
   border-radius: var(--radius-sm);
-  cursor: pointer;
+  background: var(--surface-2);
 }
-
-.keypad-btn:active { background: var(--surface-3); }
 
 /* ============================================================== Misc */
 
@@ -992,14 +995,12 @@ dialog form > h2 { margin: 0; }
   border-radius: var(--radius-sm);
 }
 
-/* ---- Centred states: empty screens, the PIN login ---- */
+/* ---- Centred states: empty screens, the sign-in page ---- */
 
 .centred { text-align: center; }
 .full { width: 100%; }
 
 .topbar-centred { justify-content: center; }
-.keypad-btn[data-primary] { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
-.keypad-btn[data-key="clear"], .keypad-btn[data-primary] { font-size: var(--t-base); }
 .scope-list { margin: 0; padding-left: var(--s4); display: grid; gap: var(--s1); }
 .sig-frame { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface-2); }
 .btn[data-fit] { flex: 0 0 auto; width: fit-content; }

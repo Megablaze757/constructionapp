@@ -38,7 +38,71 @@
       </label>
     </div>
   </div>
+
+  <!-- Who can sign in to the dashboard. Owner only; hidden otherwise. -->
+  <div class="card" id="logins-card" hidden>
+    <h2>Who can sign in <button class="btn btn-sm btn-primary" id="add-login-btn" type="button">+ Give someone a login</button></h2>
+    <div class="lines" id="logins"></div>
+    <div class="card-body">
+      <p class="muted">
+        A login is for the office — quotes, jobs, invoices. People on site do not
+        need one: send them their crew link instead.
+      </p>
+      <p class="muted" id="logins-note"></p>
+    </div>
+  </div>
 </div>
+
+<!-- Give someone a login -->
+<dialog id="login-dialog">
+  <form method="dialog" class="card-body">
+    <h2 id="login-title">Give someone a login</h2>
+    <label>Their name
+      <input type="text" id="l-name" autocomplete="off">
+    </label>
+    <label>What they can do
+      <select id="l-role"></select>
+    </label>
+    <p class="muted" id="l-role-blurb"></p>
+    <label>Who on the team is this? <span class="muted">(optional)</span>
+      <select id="l-person"><option value="">Not on the team list</option></select>
+    </label>
+    <div class="btn-row">
+      <button class="btn" value="cancel" type="submit">Cancel</button>
+      <button class="btn btn-primary" value="save" type="submit">Create the login</button>
+    </div>
+    <button class="btn" id="l-reissue" value="reissue" type="submit" hidden>
+      Issue a new key
+    </button>
+    <button class="btn btn-danger" id="l-off" value="off" type="submit" hidden>
+      Turn this login off
+    </button>
+    <button class="btn" id="l-on" value="on" type="submit" hidden>
+      Turn this login back on
+    </button>
+  </form>
+</dialog>
+
+<!-- A new key, shown once -->
+<dialog id="key-dialog">
+  <form method="dialog" class="card-body">
+    <h2>Their key — copy it now</h2>
+    <p class="muted" id="key-for"></p>
+    <div class="key-reveal" id="key-value"></div>
+    <div class="btn-row">
+      <button class="btn btn-primary" id="copy-key" type="button">Copy the key</button>
+    </div>
+    <p class="muted">
+      This is the only time it is shown — only a scrambled version is stored, so
+      it cannot be looked up later. If it is lost, issue a new one.
+    </p>
+    <p class="muted">
+      Hand it over the way you would a key to the yard: in person, or somewhere
+      you trust. Anyone who has it can sign in as this person until you turn it off.
+    </p>
+    <button class="btn" value="close" type="submit">Done</button>
+  </form>
+</dialog>
 
 <dialog id="person-dialog">
   <form method="dialog" class="card-body">

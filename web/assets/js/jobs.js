@@ -1,5 +1,5 @@
 import './pwa.js';
-import { api, ready, price, titleCase, formatDate, esc, ApiError } from './api.js';
+import { api, requireSession, signOut, price, titleCase, formatDate, esc, ApiError } from './api.js';
 
 const $ = (id) => document.getElementById(id);
 const jobId = new URLSearchParams(location.search).get('id');
@@ -11,15 +11,14 @@ function banner(kind, html) {
 }
 
 function reportError(err) {
+  if (err instanceof ApiError && err.status === 401) signOut();
   banner('bad', err instanceof ApiError && err.status === 401
-    ? '<strong>Token rejected.</strong> Set it on the <a href="index.html">quotes screen</a>.'
+    ? '<strong>That login is no longer accepted.</strong> <a href="login.html">Sign in again</a>.'
     : `<strong>Error.</strong> ${esc(err.message)}`);
 }
 
 async function boot() {
-  if (!await ready()) {
-    return banner('bad', 'Not configured. Go to the <a href="index.html">quotes screen</a> and set your owner token.');
-  }
+  if (!await requireSession()) return;
   return jobId ? loadJob() : loadList();
 }
 

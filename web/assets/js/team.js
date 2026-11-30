@@ -1,24 +1,44 @@
 import './pwa.js';
-import { api, ready, price, esc, ApiError } from './api.js';
+import { api, requireSession, signOut, allowed, price, formatDate, esc, ApiError } from './api.js';
 
 const $ = (id) => document.getElementById(id);
 let people = [];
 let editingId = null;
+let logins = [];
+let editingLogin = null;
+
+/**
+ * What each role means, in the words the owner would use.
+ *
+ * The server holds the authoritative table (worker/src/auth.js); this is the
+ * plain-English gloss on it, so the owner is choosing a job rather than a
+ * permission set.
+ */
+const ROLE_BLURB = {
+  owner: 'Everything you can do, including rates, templates and handing out logins. '
+    + 'Only give this to someone you would trust with the bank.',
+  office: 'Quotes, jobs, invoices, site logs — the day-to-day paperwork. Cannot change '
+    + 'the rates those quotes are costed from, and cannot hand out logins.',
+  viewer: 'Can look at everything and change nothing. For an accountant, or anyone who '
+    + 'needs the numbers but should not be editing them.',
+};
 
 const banner = (kind, html) =>
   ($('banner').innerHTML = `<div class="card"><div class="card-body"><div class="notice notice-${kind}">${html}</div></div></div>`);
 
 function reportError(err) {
+  if (err instanceof ApiError && err.status === 401) signOut();
   banner('bad', err instanceof ApiError && err.status === 401
-    ? '<strong>Token rejected.</strong> Set it on the <a href="index.html">quotes screen</a>.'
+    ? '<strong>That login is no longer accepted.</strong> <a href="login.html">Sign in again</a>.'
     : `<strong>Error.</strong> ${esc(err.message)}`);
 }
 
 async function boot() {
-  if (!await ready()) {
-    return banner('bad', 'Not configured. Set your owner token on the <a href="index.html">quotes screen</a>.');
-  }
+  if (!await requireSession()) return;
   await load();
+  // Logins are the owner's business. The server refuses them for anyone else
+  // regardless; this just avoids showing a card that could only produce a 403.
+  if (await allowed('admin')) await loadLogins();
 }
 
 async function load() {
@@ -134,3 +154,165 @@ $('copy-link').addEventListener('click', async (e) => {
 });
 
 boot();
+
+/* ----------------------------------------------------------------- logins */
+
+/**
+ * Who can sign in to the dashboard, and what they can do once they have.
+ *
+ * Distinct from the staff list above it, and deliberately so: most people on a
+ * site need no login at all — they get a crew link, which shows one job and
+ * needs no password. A login is for whoever does the paperwork.
+ */
+async function loadLogins() {
+  try {
+    const d = await api.listUsers();
+    logins = d.users;
+    fillRoles(d.roles);
+    $('logins-card').hidden = false;
+    renderLogins(d.you);
+  } catch (err) {
+    // Not fatal: the rest of the Team screen is still useful.
+    $('logins-card').hidden = false;
+    $('logins').innerHTML = `<div class="card-body muted">Could not load logins: ${esc(err.message)}</div>`;
+  }
+}
+
+function fillRoles(roles) {
+  const sel = $('l-role');
+  if (sel.options.length) return;
+  sel.innerHTML = (roles || ['owner', 'office', 'viewer'])
+    .map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
+  sel.value = 'office';
+  sel.addEventListener('change', showRoleBlurb);
+}
+
+function showRoleBlurb() {
+  $('l-role-blurb').textContent = ROLE_BLURB[$('l-role').value] || '';
+}
+
+function renderLogins(you) {
+  $('logins').innerHTML = logins.length
+    ? logins.map(loginRow).join('')
+    : '<div class="card-body muted">Only you can sign in so far.</div>';
+
+  // The built-in owner key is the Worker's own secret, not an account, so it
+  // cannot appear in this list — and saying so matters, because otherwise an
+  // owner who turns off every login here would reasonably expect to be locked
+  // out, and hesitate to use the feature at all.
+  $('logins-note').innerHTML = you && you.built_in
+    ? 'You are signed in with the Worker\'s own owner key, so you are not in this '
+      + 'list and cannot lock yourself out with it. Nothing you turn off here affects you.'
+    : `You are signed in as <strong>${esc(you ? you.name : '')}</strong>.`;
+
+  document.querySelectorAll('[data-login]').forEach((b) =>
+    b.addEventListener('click', () => openLoginDialog(b.dataset.login)));
+}
+
+function loginRow(u) {
+  const seen = u.last_seen_at
+    ? `last opened the app ${formatDate(u.last_seen_at)}`
+    : 'has not signed in yet';
+  return `
+    <div class="login-row"${u.active ? '' : ' data-off'}>
+      <div>
+        <div class="login-name">
+          ${esc(u.name)}
+          ${u.active ? '' : '<span class="tag">turned off</span>'}
+        </div>
+        <div class="login-meta">
+          ${esc(u.role)} · ${esc(seen)}${u.person_name ? ` · on the team as ${esc(u.person_name)}` : ''}
+        </div>
+      </div>
+      <button class="btn btn-sm" type="button" data-login="${esc(u.id)}">manage</button>
+    </div>`;
+}
+
+const loginDialog = $('login-dialog');
+
+function openLoginDialog(id) {
+  editingLogin = id || null;
+  const u = id ? logins.find((x) => x.id === id) : null;
+
+  $('login-title').textContent = u ? `${u.name}'s login` : 'Give someone a login';
+  $('l-name').value = u?.name || '';
+  $('l-role').value = u?.role || 'office';
+  showRoleBlurb();
+
+  // Offer the team list so the log can name a real person rather than a label.
+  $('l-person').innerHTML = '<option value="">Not on the team list</option>'
+    + people.filter((p) => p.active)
+      .map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  $('l-person').value = '';
+  $('l-person').closest('label').hidden = !!u;   // only set when creating
+
+  loginDialog.querySelector('[value="save"]').textContent = u ? 'Save changes' : 'Create the login';
+  $('l-reissue').hidden = !u;
+  $('l-off').hidden = !u || !u.active;
+  $('l-on').hidden = !u || u.active;
+  loginDialog.showModal();
+}
+
+$('add-login-btn').addEventListener('click', () => openLoginDialog(null));
+
+loginDialog.addEventListener('close', async () => {
+  const action = loginDialog.returnValue;
+  if (action === 'cancel') return;
+
+  try {
+    if (action === 'off') {
+      await api.deactivateUser(editingLogin);
+      banner('ok', 'That login stopped working just now. Their name stays on past work.');
+      return loadLogins();
+    }
+    if (action === 'on') {
+      await api.patchUser(editingLogin, { active: true });
+      banner('ok', 'Turned back on. Their old key still works — issue a new one if you are not sure who has it.');
+      return loadLogins();
+    }
+    if (action === 'reissue') {
+      const { token } = await api.reissueToken(editingLogin);
+      const u = logins.find((x) => x.id === editingLogin);
+      showKey(u ? u.name : 'this login', token, 'Their previous key stopped working just now.');
+      return loadLogins();
+    }
+
+    const name = $('l-name').value.trim();
+    if (!name) return banner('bad', 'A name is required — the log says who did what, so it has to be a person.');
+    const role = $('l-role').value;
+
+    if (editingLogin) {
+      await api.patchUser(editingLogin, { name, role });
+      banner('ok', 'Saved.');
+    } else {
+      const { user, token } = await api.createUser({
+        name,
+        role,
+        person_id: $('l-person').value || null,
+      });
+      showKey(user.name, token, 'Give them this and they can sign in on their own phone.');
+    }
+    await loadLogins();
+  } catch (err) {
+    reportError(err);
+  }
+});
+
+/** A key is shown once, here, because only its hash is kept. */
+function showKey(name, token, note) {
+  $('key-for').textContent = `For ${name}. ${note}`;
+  $('key-value').textContent = token;
+  $('key-dialog').showModal();
+}
+
+$('copy-key').addEventListener('click', async (e) => {
+  try {
+    await navigator.clipboard.writeText($('key-value').textContent);
+    e.currentTarget.textContent = 'Copied ✓';
+  } catch {
+    // Clipboard access needs a secure context and permission; selecting the
+    // text is the fallback that always works.
+    getSelection().selectAllChildren($('key-value'));
+    e.currentTarget.textContent = 'Press ⌘/Ctrl+C';
+  }
+});

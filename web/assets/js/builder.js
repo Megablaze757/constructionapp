@@ -1,5 +1,5 @@
 import './pwa.js';
-import { api, ready, price, titleCase, esc, ApiError } from './api.js';
+import { api, requireSession, signOut, price, titleCase, esc, ApiError } from './api.js';
 import { initPhotos } from './photos.js';
 import { processDocument } from './plans.js';
 
@@ -18,7 +18,8 @@ const clearBanner = () => ($('banner').innerHTML = '');
 
 function reportError(err) {
   if (err instanceof ApiError && err.status === 401) {
-    banner('bad', '<strong>Token rejected.</strong> Set the owner token on the <a href="index.html">quotes screen</a>.');
+    signOut();
+    banner('bad', '<strong>That login is no longer accepted.</strong> <a href="login.html">Sign in again</a>.');
   } else {
     banner('bad', `<strong>Error.</strong> ${esc(err.message)}`);
   }
@@ -27,8 +28,9 @@ function reportError(err) {
 /* ------------------------------------------------------------------- boot */
 
 async function boot() {
-  if (!quoteId || !await ready()) {
-    return banner('bad', 'Missing configuration or quote id. Go back to the <a href="index.html">quotes screen</a>.');
+  if (!await requireSession()) return;
+  if (!quoteId) {
+    return banner('bad', 'No quote id in the address. Go back to the <a href="index.html">quotes screen</a> and open one.');
   }
   try {
     const [loaded, book] = await Promise.all([api.getQuote(quoteId), api.priceBook()]);

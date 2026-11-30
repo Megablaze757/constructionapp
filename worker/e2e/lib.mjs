@@ -73,13 +73,37 @@ export async function openBrowser({ width = 420, height = 1100, args = [], permi
   return { browser, ctx, errors };
 }
 
-/** A page already carrying the owner token, as Settings would have stored it. */
+/**
+ * A page already signed in, as a returning owner's browser would be.
+ *
+ * The key is seeded with an init script rather than after the first navigation,
+ * because the owner screens now send an unauthenticated visitor to login.html.
+ * Loading a page and *then* storing the key would race that redirect — and
+ * would be testing a state no real user is in, since a signed-in device has the
+ * key before the first paint.
+ */
 export async function ownerPage(ctx, errors) {
   const page = await ctx.newPage();
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await signedIn(page, TOKEN);
   await page.goto(`${WEB}/index.html`);
-  await page.evaluate((t) => localStorage.setItem('builderos.ownerToken', t), TOKEN);
   return page;
+}
+
+/**
+ * Put a key in localStorage before any page script on this page runs.
+ *
+ * Seeds only what is not already there. An init script runs on every
+ * navigation, including a reload, so overwriting would quietly undo anything a
+ * journey had changed in storage on purpose — which is exactly how the voice
+ * journey sabotages the top transcription rung.
+ */
+export function signedIn(page, token, extra = {}) {
+  return page.addInitScript(([t, more]) => {
+    const seed = (k, v) => { if (localStorage.getItem(k) === null) localStorage.setItem(k, v); };
+    seed('builderos.ownerToken', t);
+    for (const [k, v] of Object.entries(more)) seed(k, v);
+  }, [token, extra]);
 }
 
 /** Pick an <option> by a substring of its text — labels are regex-unfriendly. */

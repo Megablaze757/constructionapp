@@ -1,0 +1,117 @@
+/* ------------------------------------------------------------------------- *
+ * GENERATED FILE — DO NOT EDIT.
+ * Built by worker/scripts/build-generated.mjs from worker/src/auth.js.
+ * Edit the source and run: npm run build:generated
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Who is asking, and what they are allowed to do.
+ *
+ * Until now there was one shared OWNER_TOKEN. That is right for one owner and
+ * wrong the moment a second person needs the dashboard: you cannot revoke one
+ * person's access without changing everybody's, and every action in the log is
+ * attributed to "the owner" whoever actually did it.
+ *
+ * Three things shape this module.
+ *
+ * **Tokens are stored hashed.** The database holds a SHA-256 of each token and
+ * never the token itself, so a copy of the database — which in on-device mode
+ * is a file the owner can email themselves — is not a set of working
+ * credentials. A token is shown once, when it is minted, and cannot be read
+ * back afterwards.
+ *
+ * **The built-in owner stays.** `OWNER_TOKEN` remains a valid credential with
+ * the owner role. Without it a misconfigured users table would lock everyone
+ * out of their own business, and there is no support desk to ring.
+ *
+ * **Permissions are capabilities, not role checks scattered through routes.**
+ * One table below says what each role can do, so the answer to "can the office
+ * manager change the price book" is in one place and can be read in full.
+ */
+
+// The one constant-time compare in the codebase, rather than a second copy of
+// the same eight lines. Imported for use below and re-exported, because this
+// module is where a reader looks for it.
+import { safeEqual } from './http.js';
+
+export { safeEqual };
+
+/**
+ * What each role may do.
+ *
+ *   read   see anything
+ *   write  day-to-day paperwork: quotes, jobs, tasks, invoices, site logs
+ *   money  the price book and the templates — the rates every quote is costed
+ *          from. Separate from `write` because changing a rate silently
+ *          re-prices future work, which is a different kind of act from
+ *          writing a quote at the rates you were given.
+ *   admin  accounts
+ */
+export const CAPABILITIES = {
+  owner: ['read', 'write', 'money', 'admin'],
+  office: ['read', 'write'],
+  viewer: ['read'],
+};
+
+export const ROLES = Object.keys(CAPABILITIES);
+
+export const can = (actor, capability) =>
+  !!actor && (CAPABILITIES[actor.role] || []).includes(capability);
+
+/** SHA-256, hex. The only form a token is ever stored in. */
+export async function hashToken(token) {
+  const bytes = new TextEncoder().encode(String(token));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function bearer(request) {
+  const header = request.headers.get('Authorization') || '';
+  return header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+}
+
+/**
+ * Identify the caller.
+ *
+ * @returns {Promise<{ok: true, actor: {id, name, role, built_in?: boolean}}
+ *                 | {ok: false, error: string}>}
+ */
+export async function authenticate(request, env, db) {
+  const token = bearer(request);
+  if (!token) return { ok: false, error: 'Unauthorized.' };
+
+  // The built-in owner. Compared in constant time because this one is a
+  // configured secret rather than a hash lookup.
+  if (env.OWNER_TOKEN && safeEqual(token, env.OWNER_TOKEN)) {
+    return { ok: true, actor: { id: 'owner', name: 'Owner', role: 'owner', built_in: true } };
+  }
+
+  if (!db) return { ok: false, error: 'Unauthorized.' };
+
+  const row = await db
+    .prepare('SELECT id, name, role, active FROM users WHERE token_hash = ?1')
+    .bind(await hashToken(token))
+    .first();
+
+  if (!row) return { ok: false, error: 'Unauthorized.' };
+  // A deactivated account is told so rather than given a generic refusal: the
+  // person is real, has used this before, and otherwise has no way to tell a
+  // revoked login from a typo.
+  if (!row.active) return { ok: false, error: 'That login has been turned off. Ask the owner to re-enable it.' };
+
+  return { ok: true, actor: { id: row.id, name: row.name, role: row.role } };
+}
+
+/**
+ * Which capability a request needs.
+ *
+ * Derived from the method and the resource rather than listed per route, so a
+ * route added later is covered by default: anything that writes needs `write`,
+ * and the two resources that move money or hand out access need more.
+ */
+export function required(method, resource) {
+  if (resource === 'users') return 'admin';
+  if (method === 'GET' || method === 'HEAD') return 'read';
+  if (resource === 'pricebook' || resource === 'templates') return 'money';
+  return 'write';
+}

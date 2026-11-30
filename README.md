@@ -60,14 +60,14 @@ npm run ai                             # the paste-in AI worker, on Node     (:8
 npm run web                            # the site                            (:8788)
 ```
 
-Open <http://127.0.0.1:8788>, set the owner token to `dev-owner-token` in Settings —
-or open <http://127.0.0.1:8788/index.html?api=&local=1> to see it with no Worker at
-all. Full setup, including real deployment, is in
+Open <http://127.0.0.1:8788> and sign in with `dev-owner-token`, the Worker's
+built-in owner key — or open <http://127.0.0.1:8788/index.html?api=&local=1> to see
+it with no Worker at all, which needs no sign-in. Full setup, including real deployment, is in
 [docs/deployment.md](docs/deployment.md).
 
 ```bash
-npm test                               # 184 unit tests: pricing, margin gate, AI contract
-npm run e2e                            # four browser journeys against the running stack
+npm test                               # 242 unit tests: pricing, margin gate, AI contract, logins
+npm run e2e                            # seven browser journeys against the running stack
 npm run build:generated                # rebuild the paste file and the browser copies
 ```
 

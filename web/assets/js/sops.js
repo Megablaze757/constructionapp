@@ -1,5 +1,5 @@
 import './pwa.js';
-import { api, ready, titleCase, esc, ApiError } from './api.js';
+import { api, requireSession, signOut, titleCase, esc, ApiError } from './api.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -7,15 +7,14 @@ const banner = (kind, html) =>
   ($('banner').innerHTML = `<div class="card"><div class="card-body"><div class="notice notice-${kind}">${html}</div></div></div>`);
 
 function reportError(err) {
+  if (err instanceof ApiError && err.status === 401) signOut();
   banner('bad', err instanceof ApiError && err.status === 401
-    ? '<strong>Token rejected.</strong> Set it on the <a href="index.html">quotes screen</a>.'
+    ? '<strong>That login is no longer accepted.</strong> <a href="login.html">Sign in again</a>.'
     : `<strong>Error.</strong> ${esc(err.message)}`);
 }
 
 async function boot() {
-  if (!await ready()) {
-    return banner('bad', 'Not configured. Set your owner token on the <a href="index.html">quotes screen</a>.');
-  }
+  if (!await requireSession()) return;
   await load();
 }
 

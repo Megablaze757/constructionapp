@@ -12,7 +12,9 @@
  * real-time on CPU with no WebGPU.
  */
 
-import { WEB, AI, SHOTS, step, ok, check, openBrowser, reportConsole, failureCount } from './lib.mjs';
+import {
+  WEB, AI, SHOTS, step, ok, check, openBrowser, signedIn, reportConsole, failureCount,
+} from './lib.mjs';
 import { fileURLToPath } from 'node:url';
 
 const CLIP = fileURLToPath(new URL('./fixtures/voice-note.wav', import.meta.url));
@@ -30,11 +32,7 @@ export default async function run() {
 
   const page = await ctx.newPage();
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  await page.goto(`${WEB}/index.html`);
-  await page.evaluate(([t, ai]) => {
-    localStorage.setItem('builderos.ownerToken', t);
-    localStorage.setItem('builderos.aiBase', ai);
-  }, ['dev-owner-token', AI]);
+  await signedIn(page, 'dev-owner-token', { 'builderos.aiBase': AI });
 
   step('Start a quote to speak into');
   await page.goto(`${WEB}/index.html`);
