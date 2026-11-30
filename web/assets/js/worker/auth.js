@@ -126,9 +126,15 @@ export async function authenticate(request, env, db) {
  * route added later is covered by default: anything that writes needs `write`,
  * and the two resources that move money or hand out access need more.
  */
-export function required(method, resource) {
+export function required(method, resource, action) {
   if (resource === 'users') return 'admin';
   if (method === 'GET' || method === 'HEAD') return 'read';
-  if (resource === 'pricebook' || resource === 'templates') return 'money';
+  if (resource === 'pricebook' || resource === 'templates' || resource === 'settings') return 'money';
+  // CIS. Recording a payment that has already been made is the clerical half,
+  // and the half you would hand to an office manager. Deciding that somebody
+  // is deducted at 20% rather than 30%, or setting the employer reference the
+  // return is filed under, is not clerical — a wrong answer there is a wrong
+  // tax return in your name.
+  if (resource === 'cis') return action === 'payments' ? 'write' : 'money';
   return 'write';
 }

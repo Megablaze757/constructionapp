@@ -180,3 +180,16 @@ test('any other database fault is not swallowed', async () => {
     /network/,
   );
 });
+
+test('CIS splits the clerical half from the half that changes what tax is paid', () => {
+  // Recording a payment already made is office work.
+  assert.equal(required('POST', 'cis', 'payments'), 'write');
+  assert.equal(required('DELETE', 'cis', 'payments'), 'write');
+  // Setting someone's deduction rate, or the reference the return is filed
+  // under, decides what tax is paid in the owner's name.
+  assert.equal(required('PATCH', 'cis', 'status'), 'money');
+  assert.equal(required('POST', 'settings'), 'money');
+  // Reading is reading.
+  assert.equal(required('GET', 'cis'), 'read');
+  assert.equal(required('GET', 'settings'), 'read');
+});

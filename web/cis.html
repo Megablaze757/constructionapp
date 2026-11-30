@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1a56db">
+<title>CIS — BuilderOS</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/app.css">
+<script src="config.js"></script>
+</head>
+<body>
+<div class="shell">
+  <div class="topbar">
+    <a class="back" href="cash.html" aria-label="Back to cash">←</a>
+    <h1>CIS</h1>
+    <button class="btn btn-sm btn-primary" id="add-payment-btn" type="button">+ Payment</button>
+  </div>
+
+  <div id="banner"></div>
+
+  <!-- When it is due. The first thing, because it is the thing with a penalty. -->
+  <div class="card" id="deadline-card" hidden>
+    <div class="card-body" id="deadlines"></div>
+  </div>
+
+  <div class="card">
+    <h2>Tax month</h2>
+    <div class="card-body">
+      <label class="sr-only" for="month">Tax month</label>
+      <select id="month"></select>
+      <p class="muted" id="period-note"></p>
+    </div>
+  </div>
+
+  <!-- What goes on the return -->
+  <div class="card">
+    <h2>This month's return <span class="badge" id="total-badge">—</span></h2>
+    <div class="lines" id="return-rows"></div>
+    <div class="card-body" id="return-totals"></div>
+  </div>
+
+  <div class="card" id="blockers-card" hidden>
+    <h2>Before you file</h2>
+    <div class="card-body" id="blockers"></div>
+  </div>
+
+  <div class="card" id="excluded-card" hidden>
+    <h2>Paid, but not on the return</h2>
+    <div class="lines" id="excluded"></div>
+    <div class="card-body">
+      <p class="muted">
+        These people are marked as outside the scheme, so their payments are not
+        declared. If that is wrong, change it below — it is the difference
+        between a correct return and a wrong one.
+      </p>
+    </div>
+  </div>
+
+  <!-- Every payment in the month, so a wrong figure can be found and removed -->
+  <div class="card">
+    <h2>Payments this month</h2>
+    <div class="lines" id="payments"></div>
+  </div>
+
+  <!-- Who is deducted at what -->
+  <div class="card">
+    <h2>Subcontractors</h2>
+    <div class="lines" id="people"></div>
+    <div class="card-body">
+      <p class="muted">
+        A status you have not set is a guess, and the guess is 20%. Set each one
+        from HMRC's verification result.
+      </p>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Your details</h2>
+    <div class="card-body">
+      <label>Employer reference <span class="muted">(your PAYE scheme reference)</span>
+        <input type="text" id="employer-ref" placeholder="e.g. 123/AB45678" autocomplete="off">
+      </label>
+      <p class="muted">
+        Required on every statement you give a subcontractor. It is on your PAYE
+        correspondence from HMRC.
+      </p>
+      <button class="btn" id="save-settings" type="button">Save</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-body">
+      <p class="muted" id="disclaimer"></p>
+      <p class="muted" id="reviewed"></p>
+    </div>
+  </div>
+</div>
+
+<!-- Record a payment -->
+<dialog id="payment-dialog">
+  <form method="dialog" class="card-body">
+    <h2>Record a payment</h2>
+    <p class="muted">Enter what their invoice says. The deduction is worked out from it.</p>
+    <label>Subcontractor
+      <select id="pay-person"></select>
+    </label>
+    <p class="muted" id="pay-status"></p>
+    <label>Date you paid them
+      <input type="date" id="pay-date">
+    </label>
+    <p class="muted" id="pay-month"></p>
+    <label>Their invoice number <span class="muted">(optional)</span>
+      <input type="text" id="pay-ref" autocomplete="off">
+    </label>
+    <label>Invoice total, excluding VAT (£)
+      <input type="number" id="pay-gross" min="0" step="0.01" inputmode="decimal">
+    </label>
+    <label>Of which materials they paid for (£)
+      <input type="number" id="pay-materials" min="0" step="0.01" value="0" inputmode="decimal">
+    </label>
+    <p class="muted" id="pay-materials-vat"></p>
+    <label id="pay-evidence-row">Where did the materials figure come from?
+      <select id="pay-evidence">
+        <option value="receipts">Their receipts</option>
+        <option value="estimated">My estimate</option>
+        <option value="none">Neither</option>
+      </select>
+    </label>
+    <label>CITB levy (£) <span class="muted">(if any)</span>
+      <input type="number" id="pay-levy" min="0" step="0.01" value="0" inputmode="decimal">
+    </label>
+    <label>VAT they charged (£)
+      <input type="number" id="pay-vat" min="0" step="0.01" value="0" inputmode="decimal">
+    </label>
+
+    <div class="notice notice-info" id="pay-preview"></div>
+
+    <div class="btn-row">
+      <button class="btn" value="cancel" type="submit">Cancel</button>
+      <button class="btn btn-primary" value="save" type="submit">Record it</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- A subcontractor's standing with HMRC -->
+<dialog id="status-dialog">
+  <form method="dialog" class="card-body">
+    <h2 id="status-title">Their CIS status</h2>
+    <label>What HMRC said when you verified them
+      <select id="st-status"></select>
+    </label>
+    <p class="muted" id="st-blurb"></p>
+    <label>UTR <span class="muted">(ten digits)</span>
+      <input type="text" id="st-utr" inputmode="numeric" autocomplete="off">
+    </label>
+    <label>Verification number <span class="muted">(needed when deducting at 30%)</span>
+      <input type="text" id="st-verif" autocomplete="off">
+    </label>
+    <label>Trading name <span class="muted">(if different)</span>
+      <input type="text" id="st-trading" autocomplete="off">
+    </label>
+    <label class="inline-check">
+      <input type="checkbox" id="st-vat">
+      <span>They are VAT registered</span>
+    </label>
+    <p class="muted">
+      This decides whether their materials figure includes VAT. A registered
+      subcontractor reclaims it, so it was never their cost.
+    </p>
+    <div class="btn-row">
+      <button class="btn" value="cancel" type="submit">Cancel</button>
+      <button class="btn btn-primary" value="save" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- The statement a subcontractor is owed -->
+<dialog id="statement-dialog">
+  <form method="dialog" class="card-body">
+    <h2>Payment and deduction statement</h2>
+    <div id="statement-body"></div>
+    <div class="btn-row">
+      <button class="btn" id="copy-statement" type="button">Copy as text</button>
+      <button class="btn" id="print-statement" type="button">Print</button>
+    </div>
+    <button class="btn" value="close" type="submit">Done</button>
+  </form>
+</dialog>
+
+<script type="module" src="assets/js/cis.js"></script>
+
+<nav class="bottom-nav" aria-label="Mobile Navigation">
+  <a href="dashboard.html"><span class="bottom-nav-icon">📊</span>Dashboard</a>
+  <a href="index.html"><span class="bottom-nav-icon">📋</span>Quotes</a>
+  <a href="jobs.html"><span class="bottom-nav-icon">🏗️</span>Jobs</a>
+  <a href="cash.html" class="active"><span class="bottom-nav-icon">💷</span>Cash</a>
+  <a href="sops.html"><span class="bottom-nav-icon">✅</span>SOPs</a>
+</nav>
+</body>
+</html>

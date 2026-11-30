@@ -497,6 +497,47 @@ your own Worker. See [Phase 3](phase-3/README.md#1-the-rule-that-shapes-everythi
 The hourly cron in `wrangler.toml` runs the engine. It deduplicates every
 firing, so running it often is safe.
 
+## CIS
+
+If you pay subcontractors for construction work, HMRC requires a deduction from
+the labour element of what you pay them, a return every tax month, and a
+statement to each subcontractor. The **CIS** screen, reached from **Cash**, is
+the record and the arithmetic for all three.
+
+What it does and does not do:
+
+- It **computes** the deduction from what the subcontractor's invoice says, on
+  the Worker, so the screen, the return and the statement cannot disagree.
+- It **does not file anything.** There is no HMRC submission here. You read the
+  figures off it and enter them, or hand them to your accountant.
+- It is **not tax advice.** Every response carries that, not as a disclaimer in
+  a help page but on the screen itself.
+
+The rules it encodes, verified against HMRC CIS340 and the CISR manual in
+November 2026 (`REVIEWED` in `worker/src/cis.js` records when they were last
+checked, and `worker/test/cis.test.js` tests them against HMRC's own worked
+examples):
+
+| | |
+| --- | --- |
+| Rates | 0% gross, 20% registered and matched, 30% unregistered or unmatched |
+| Deducted from | the labour element only |
+| Outside the deduction | materials the subcontractor paid for, VAT, any CITB levy |
+| Materials and VAT | excluding VAT if they are VAT-registered; including it if they are not, because then it was really their cost |
+| Tax month | the 6th to the 5th, by the date you **paid**, not the date they invoiced |
+| Return and statements | within 14 days of the month ending — the 19th |
+| Money to HMRC | the 19th, or the 22nd paying electronically |
+
+Two things it deliberately refuses to be quiet about. A subcontractor whose
+status you have never set is shown as an assumption rather than a fact, because
+the assumption is 20% and the difference is real money. And a month with no
+payments is reported as a **nil return** rather than as nothing, because not
+filing one is penalised exactly as a missed return is.
+
+Recording a payment needs `write`, so an office login can do it. Setting
+someone's deduction rate, or the employer reference the return is filed under,
+needs `money` — a wrong answer there is a wrong tax return in the owner's name.
+
 ## Security notes
 
 - **The client quote page never receives cost or margin.** The API builds the

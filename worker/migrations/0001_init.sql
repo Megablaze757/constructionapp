@@ -18,6 +18,9 @@ DROP TABLE IF EXISTS quote_photos;     -- 0003
 DROP TABLE IF EXISTS job_assignments;  -- 0004
 DROP TABLE IF EXISTS job_sops;         -- 0004
 DROP TABLE IF EXISTS invoices;         -- 0004
+DROP TABLE IF EXISTS subcontractor_payments; -- 0008, before people
+DROP TABLE IF EXISTS subcontractor_cis;      -- 0008, likewise
+DROP TABLE IF EXISTS settings;               -- 0008
 DROP TABLE IF EXISTS users;            -- 0007, before people: it references it
 DROP TABLE IF EXISTS people;           -- 0004
 DROP TABLE IF EXISTS sops;             -- 0004

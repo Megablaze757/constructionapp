@@ -311,6 +311,18 @@ export const api = {
   attention: () => request('/api/reports/attention'),
   dashboard: () => request('/api/reports/dashboard'),
 
+  // CIS — the Construction Industry Scheme. The deduction arithmetic lives on
+  // the Worker so the screen, the return and the statement cannot disagree.
+  cis: (month) => request(`/api/cis${month ? `?month=${encodeURIComponent(month)}` : ''}`),
+  cisPeople: () => request('/api/cis/people'),
+  setCisStatus: (personId, body) => request(`/api/cis/people/${personId}`, { method: 'PATCH', body }),
+  recordCisPayment: (p) => request('/api/cis/payments', { method: 'POST', body: p }),
+  deleteCisPayment: (id) => request(`/api/cis/payments/${id}`, { method: 'DELETE' }),
+  cisStatement: (personId, month) =>
+    request(`/api/cis/statements/${personId}${month ? `?month=${encodeURIComponent(month)}` : ''}`),
+  settings: () => request('/api/settings'),
+  saveSettings: (body) => request('/api/settings', { method: 'PATCH', body }),
+
   // Phase 3 — automation
   automations: () => request('/api/automations'),
   createAutomation: (a) => request('/api/automations', { method: 'POST', body: a }),

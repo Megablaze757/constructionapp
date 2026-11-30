@@ -41,6 +41,10 @@ import {
   TRIGGERS, ACTIONS, planActions, validateAutomation,
 } from './automation.js';
 import { deliver, driverName, resolveRecipient, DRIVERS } from './messaging.js';
+import {
+  calculateDeduction, monthlyReturn, statementFor, taxMonthFor, previousTaxMonth,
+  CIS_STATUSES, CIS_STATUS_KEYS, REVIEWED as CIS_REVIEWED,
+} from './cis.js';
 
 /** Cap on a job photo, after the browser has downscaled it. */
 const MAX_JOB_PHOTO_BYTES = 1_000_000;
@@ -135,7 +139,7 @@ async function ownerRoutes(path, request, env, ctxo) {
   // auth.js. A 403 says plainly which role is missing rather than pretending
   // the route does not exist, because the person is signed in and the answer
   // they need is "ask the owner", not "try again".
-  const need = required(method, resource);
+  const need = required(method, resource, id);
   if (!can(who.actor, need)) {
     return fail(403, `Your ${who.actor.role} login cannot do that. ${
       need === 'money' ? 'Changing rates and templates is the owner\'s.' :
@@ -394,6 +398,221 @@ async function ownerRoutes(path, request, env, ctxo) {
     const res = await D1.prepare('UPDATE users SET active = 0 WHERE id = ?1').bind(id).run();
     if (!res.meta?.changes) return fail(404, 'No such login.', {}, ctxo);
     return json({ deactivated: id }, ctxo);
+  }
+
+  /* ------------------------------------------------------------------ CIS */
+
+  if (resource === 'cis') {
+    const today = new Date().toISOString().slice(0, 10);
+
+    /** Load everyone's CIS standing once; returns and statements both need it. */
+    const cisPeople = async () => {
+      const { results } = await D1.prepare(
+        `SELECT p.id, p.name, p.kind, c.cis_status, c.utr, c.verification_number,
+                c.trading_name, c.vat_registered, c.verified_on, c.note
+           FROM people p LEFT JOIN subcontractor_cis c ON c.person_id = p.id
+          ORDER BY p.name`,
+      ).all();
+      return (results ?? []).map((r) => ({
+        ...r,
+        cis_status: r.cis_status || (r.kind === 'subcontractor' ? 'net' : 'none'),
+        vat_registered: !!r.vat_registered,
+        // Said plainly, because a default is not the same as a decision and
+        // the difference is 10% of every payment.
+        status_is_assumed: !r.cis_status,
+      }));
+    };
+
+    const settings = async () => {
+      const { results } = await D1.prepare('SELECT key, value FROM settings').all();
+      return Object.fromEntries((results ?? []).map((r) => [r.key, r.value]));
+    };
+
+    /** The whole month: the return, its deadlines, and what is blocking it. */
+    if (!id && method === 'GET') {
+      const url = new URL(request.url);
+      const period = taxMonthFor(url.searchParams.get('month') || today);
+      const people = await cisPeople();
+      const byId = new Map(people.map((p) => [p.id, p]));
+      const { results } = await D1.prepare(
+        'SELECT * FROM subcontractor_payments WHERE paid_on >= ?1 AND paid_on <= ?2 ORDER BY paid_on, id',
+      ).bind(period.start, period.end).all();
+
+      const cfg = await settings();
+      const ret = monthlyReturn(results ?? [], period, byId, today);
+      return json({
+        ...ret,
+        payments: results ?? [],
+        previous: previousTaxMonth(period),
+        employer_reference: cfg.employer_reference || null,
+        business_name: env.BUSINESS_NAME || 'Your business',
+        statuses: CIS_STATUSES,
+        rules_reviewed: CIS_REVIEWED,
+        // Said on every response, not buried in a help page. This is a record
+        // and an arithmetic check; it files nothing and it is not tax advice.
+        disclaimer: 'These figures are a record of what you entered and the deduction that follows '
+          + 'from it. Check them against your subcontractors\' invoices before you file.',
+      }, ctxo);
+    }
+
+    /** Everyone who could be paid under the scheme, and their standing. */
+    if (id === 'people' && method === 'GET') {
+      return json({ people: await cisPeople(), statuses: CIS_STATUSES }, ctxo);
+    }
+
+    /** Set one subcontractor's standing with HMRC. */
+    if (id === 'people' && action && method === 'PATCH') {
+      const body = await readJson(request);
+      const status = String(body.cis_status || '').trim();
+      if (!CIS_STATUS_KEYS.includes(status)) {
+        return fail(400, `CIS status must be one of: ${CIS_STATUS_KEYS.join(', ')}.`, {}, ctxo);
+      }
+      const person = await D1.prepare('SELECT id FROM people WHERE id = ?1').bind(action).first();
+      if (!person) return fail(404, 'No such person.', {}, ctxo);
+
+      // A UTR is ten digits. Checking it here stops a return being blocked on
+      // the deadline by something that was mistyped weeks earlier.
+      const utr = String(body.utr || '').replace(/\s/g, '') || null;
+      if (utr && !/^\d{10}$/.test(utr)) {
+        return fail(400, 'A UTR is ten digits. Check it against their invoice or their HMRC letter.', {}, ctxo);
+      }
+
+      await D1.prepare(
+        `INSERT INTO subcontractor_cis
+           (person_id, cis_status, utr, verification_number, trading_name, vat_registered, verified_on, note, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8, datetime('now'))
+         ON CONFLICT(person_id) DO UPDATE SET
+           cis_status = ?2, utr = ?3, verification_number = ?4, trading_name = ?5,
+           vat_registered = ?6, verified_on = ?7, note = ?8, updated_at = datetime('now')`,
+      ).bind(
+        action, status, utr,
+        String(body.verification_number || '').trim() || null,
+        String(body.trading_name || '').trim() || null,
+        body.vat_registered ? 1 : 0,
+        String(body.verified_on || '').trim() || null,
+        String(body.note || '').trim() || null,
+      ).run();
+
+      return json({ ok: true, person_id: action, cis_status: status }, ctxo);
+    }
+
+    /** Record a payment, with the deduction worked out here rather than sent. */
+    if (id === 'payments' && !action && method === 'POST') {
+      const body = await readJson(request);
+      const personId = String(body.person_id || '').trim();
+      const person = (await cisPeople()).find((p) => p.id === personId);
+      if (!person) return fail(404, 'No such person.', {}, ctxo);
+
+      const paidOn = String(body.paid_on || today).slice(0, 10);
+      let calc;
+      try {
+        // The client sends what the invoice says; the deduction is computed
+        // here so it cannot be sent in, and so it is the same arithmetic the
+        // return and the statement are built from.
+        calc = calculateDeduction({
+          gross: body.gross,
+          materials: body.materials || 0,
+          citb_levy: body.citb_levy || 0,
+          vat: body.vat || 0,
+          status: body.status || person.cis_status,
+        });
+        taxMonthFor(paidOn);
+      } catch (err) {
+        return fail(400, err.message, {}, ctxo);
+      }
+
+      const evidence = String(body.materials_evidence || '').trim() || null;
+      if (calc.materials > 0 && !['receipts', 'estimated', 'none'].includes(evidence)) {
+        return fail(400,
+          'Say where the materials figure came from: their receipts, your estimate, or neither. '
+          + 'HMRC expects evidence that they paid for the materials themselves.', {}, ctxo);
+      }
+
+      const row = {
+        id: newId('cisp'),
+        person_id: personId,
+        job_id: body.job_id || null,
+        paid_on: paidOn,
+        invoice_ref: String(body.invoice_ref || '').trim() || null,
+        status: calc.status,
+        rate: calc.rate,
+        gross: calc.gross,
+        materials: calc.materials,
+        citb_levy: calc.citb_levy,
+        vat: calc.vat,
+        liable: calc.liable,
+        deduction: calc.deduction,
+        net_paid: calc.net_paid,
+        materials_evidence: calc.materials > 0 ? evidence : null,
+        note: String(body.note || '').trim() || null,
+      };
+      await D1.prepare(
+        `INSERT INTO subcontractor_payments
+           (id, person_id, job_id, paid_on, invoice_ref, status, rate, gross, materials,
+            citb_levy, vat, liable, deduction, net_paid, materials_evidence, note)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)`,
+      ).bind(
+        row.id, row.person_id, row.job_id, row.paid_on, row.invoice_ref, row.status, row.rate,
+        row.gross, row.materials, row.citb_levy, row.vat, row.liable, row.deduction,
+        row.net_paid, row.materials_evidence, row.note,
+      ).run();
+
+      return json({
+        payment: row,
+        workings: calc.workings,
+        tax_month: taxMonthFor(paidOn),
+      }, { ...ctxo, status: 201 });
+    }
+
+    if (id === 'payments' && action && method === 'DELETE') {
+      const res = await D1.prepare('DELETE FROM subcontractor_payments WHERE id = ?1').bind(action).run();
+      if (!res.meta?.changes) return fail(404, 'No such payment.', {}, ctxo);
+      return json({ deleted: action }, ctxo);
+    }
+
+    /** One subcontractor's statement for one month. */
+    if (id === 'statements' && action && method === 'GET') {
+      const url = new URL(request.url);
+      const period = taxMonthFor(url.searchParams.get('month') || today);
+      const person = (await cisPeople()).find((p) => p.id === action);
+      if (!person) return fail(404, 'No such person.', {}, ctxo);
+      const { results } = await D1.prepare(
+        'SELECT * FROM subcontractor_payments WHERE person_id = ?1 AND paid_on >= ?2 AND paid_on <= ?3 ORDER BY paid_on',
+      ).bind(action, period.start, period.end).all();
+      const cfg = await settings();
+      return json({
+        statement: statementFor({
+          payments: results ?? [],
+          person,
+          period,
+          business: { name: env.BUSINESS_NAME || 'Your business', employer_reference: cfg.employer_reference || null },
+        }),
+      }, ctxo);
+    }
+
+    return fail(404, 'Not found', {}, ctxo);
+  }
+
+  if (resource === 'settings' && method === 'GET') {
+    const { results } = await D1.prepare('SELECT key, value, updated_at FROM settings ORDER BY key').all();
+    return json({ settings: Object.fromEntries((results ?? []).map((r) => [r.key, r.value])) }, ctxo);
+  }
+
+  if (resource === 'settings' && method === 'PATCH') {
+    const body = await readJson(request);
+    // An allowlist, so a typo cannot quietly create a setting nothing reads.
+    const ALLOWED = ['employer_reference'];
+    const unknown = Object.keys(body).filter((k) => !ALLOWED.includes(k));
+    if (unknown.length) return fail(400, `Not a setting: ${unknown.join(', ')}.`, {}, ctxo);
+
+    for (const [key, value] of Object.entries(body)) {
+      await D1.prepare(
+        `INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = datetime('now')`,
+      ).bind(key, value === null || value === '' ? null : String(value).trim()).run();
+    }
+    const { results } = await D1.prepare('SELECT key, value FROM settings').all();
+    return json({ settings: Object.fromEntries((results ?? []).map((r) => [r.key, r.value])) }, ctxo);
   }
 
   if (resource === 'pricebook' && method === 'GET') {

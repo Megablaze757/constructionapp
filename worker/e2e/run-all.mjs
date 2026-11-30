@@ -18,6 +18,7 @@ const JOURNEYS = [
   ['Voice notes — speak the job, transcription ladder', './voice.mjs'],
   ['Their own quote — imported as a template and price book', './import.mjs'],
   ['Accounts — two people, two logins, one business', './accounts.mjs'],
+  ['CIS — deductions, the monthly return, and the statements', './cis.mjs'],
 ];
 
 const only = process.argv[2];

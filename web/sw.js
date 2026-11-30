@@ -10,7 +10,7 @@
  * at all rather than merely load and then fail.
  */
 
-const CACHE = 'builderos-shell-v12';
+const CACHE = 'builderos-shell-v14';
 const SHELL = [
   './',
   './index.html',
@@ -22,6 +22,7 @@ const SHELL = [
   './team.html',
   './sops.html',
   './cash.html',
+  './cis.html',
   './crew.html',
   './dashboard.html',
   './automations.html',
@@ -40,6 +41,7 @@ const SHELL = [
   './assets/js/team.js',
   './assets/js/sops.js',
   './assets/js/cash.js',
+  './assets/js/cis.js',
   './assets/js/crew.js',
   './assets/js/dashboard.js',
   './assets/js/automations.js',
@@ -58,7 +60,7 @@ const SHELL = [
   // Every module in worker/src, because index.js imports them all and one
   // missing file means local mode does not start at all offline.
   ...[
-    'auth', 'automation', 'dashboard', 'db', 'delegation', 'groq', 'http',
+    'auth', 'automation', 'cis', 'dashboard', 'db', 'delegation', 'groq', 'http',
     'index', 'invoicing', 'messaging', 'pricing', 'quote-import', 'reliability',
     'rule-draft', 'schema', 'templates', 'variance',
   ].map((m) => `./assets/js/worker/${m}.js`),

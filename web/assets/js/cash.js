@@ -185,3 +185,51 @@ invoiceDialog.addEventListener('close', async () => {
 });
 
 boot();
+
+/* ------------------------------------------------------------------- CIS */
+
+/**
+ * The month's CIS position, on the screen the owner already opens for money.
+ *
+ * Here rather than only on its own page because the deadline is the point: a
+ * return is due on the 19th whether or not anybody thought to go looking for
+ * it, and it is the one date in this app that carries a penalty.
+ */
+async function loadCis() {
+  try {
+    const d = await api.cis();
+    const card = $('cis-card');
+    const owed = d.totals.deduction;
+    const due = d.deadlines?.return;
+    card.hidden = false;
+
+    $('cis-badge').textContent = price(owed);
+    $('cis-badge').className = `badge ${due?.overdue ? 'badge-bad' : due?.due_soon ? 'badge-warn' : 'badge-ok'}`;
+
+    const when = !due ? ''
+      : due.overdue
+        ? `<div class="notice notice-bad"><strong>Your ${esc(d.period.label)} return is ${due.days_overdue} day${due.days_overdue === 1 ? '' : 's'} late.</strong> HMRC charges a penalty from the first day.</div>`
+        : due.due_soon
+          ? `<div class="notice notice-warn"><strong>Due in ${due.days_remaining} day${due.days_remaining === 1 ? '' : 's'}</strong>, on ${formatDate(due.due_by)}.</div>`
+          : '';
+
+    $('cis-summary').innerHTML = `
+      ${when}
+      <div class="total-row">
+        <span class="label">${esc(d.period.label)}</span>
+        <span class="value">${d.nil_return ? 'nil return' : `${d.totals.subcontractors} subcontractor${d.totals.subcontractors === 1 ? '' : 's'}`}</span>
+      </div>
+      <div class="total-row">
+        <span class="label">Owed to HMRC</span>
+        <span class="value">${price(owed)}</span>
+      </div>
+      ${d.blockers.length
+        ? `<p class="muted">${d.blockers.length} thing${d.blockers.length === 1 ? '' : 's'} to fix before you can file.</p>`
+        : ''}`;
+  } catch {
+    // A money screen that will not load because of a side panel is worse than
+    // one without the panel, so this stays quiet and leaves the card hidden.
+  }
+}
+
+loadCis();
