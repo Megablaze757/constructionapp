@@ -37,9 +37,19 @@ jobs:
     steps:
       - name: Check the secrets are there
         run: |
-          if [ -z "${{ secrets.CLOUDFLARE_API_TOKEN }}" ]; then
-            echo "::error::DEPLOY_WORKER is on but CLOUDFLARE_API_TOKEN is not set."
-            echo "Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID under Settings → Secrets and variables → Actions."
+          missing=
+          [ -z "${{ secrets.CLOUDFLARE_API_TOKEN }}" ] && missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -z "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}" ] && missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          # Checked before anything is created, not after. A Worker deployed
+          # without OWNER_TOKEN accepts no login at all — the built-in owner is
+          # the only account that exists on a fresh database, and it is this
+          # secret. Deploying one you cannot sign in to is worse than not
+          # deploying.
+          [ -z "${{ secrets.OWNER_TOKEN }}" ] && missing="$missing OWNER_TOKEN"
+          if [ -n "$missing" ]; then
+            echo "::error::Not set under Settings → Secrets and variables → Actions:$missing"
+            echo "CLOUDFLARE_API_TOKEN needs the D1:Edit and Workers Scripts:Edit permissions."
+            echo "OWNER_TOKEN is one you invent — it is the key you sign in with, so make it long and random."
             exit 1
           fi
       - uses: actions/checkout@v7
@@ -50,12 +60,79 @@ jobs:
           cache-dependency-path: worker/package-lock.json
       - run: npm ci
         working-directory: worker
+
+      # Creates the D1 database if it is not there, points wrangler.toml at it
+      # for this run, and applies migrations — the whole set to an empty
+      # database, and only the ones marked `-- live-safe:` to one that already
+      # holds work. See worker/scripts/cloudflare-setup.sh; the rule is tested
+      # in worker/test/migrations.test.js.
+      - name: Database and migrations
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: scripts/cloudflare-setup.sh
+
       - name: Deploy the API Worker
+        id: deploy
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: worker
+
+      # After the deploy, because a secret cannot be set on a Worker that does
+      # not exist yet. It takes effect within seconds and without a redeploy.
+      - name: Set the owner key on the Worker
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          OWNER_TOKEN: ${{ secrets.OWNER_TOKEN }}
+        run: printf '%s' "$OWNER_TOKEN" | npx wrangler secret put OWNER_TOKEN
+
+      # Optional. Without it the Worker still drafts — from the job template,
+      # with every line flagged for checking — so this is an upgrade, not a
+      # requirement. The emptiness test is inside the step because GitHub does
+      # not allow the secrets context in an `if`.
+      - name: Set the Groq key on the Worker, if there is one
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          if [ -z "$GROQ_API_KEY" ]; then
+            echo "::notice::No GROQ_API_KEY secret. Drafting falls back to the job template with every line flagged — which is free and still correct."
+            exit 0
+          fi
+          printf '%s' "$GROQ_API_KEY" | npx wrangler secret put GROQ_API_KEY
+
+      # The site does not point at the Worker until API_BASE is set, and that
+      # is a repository variable a workflow cannot write. So say it here, with
+      # the URL already filled in, rather than leaving it to be discovered.
+      - name: What to do next
+        env:
+          URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: |
+          {
+            echo "## Worker deployed"
+            echo
+            echo "Its URL: \`${URL:-see the deploy step above}\`"
+            echo
+            echo "### One step left, and it has to be done by hand"
+            echo
+            echo "The published site still runs on-device until it knows where the Worker is."
+            echo "Set it under **Settings → Secrets and variables → Actions → Variables**:"
+            echo
+            echo "| Variable | Value |"
+            echo "| --- | --- |"
+            echo "| \`API_BASE\` | \`${URL:-your Worker URL}\` |"
+            echo
+            echo "Then re-run **Deploy web to GitHub Pages**. After that, open the site,"
+            echo "sign in with your \`OWNER_TOKEN\`, and go to **Team → Who can sign in**"
+            echo "to give anyone else their own login."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # The AI worker is pasted into the dashboard to get started, which means
       # its settings live only there — ours ran for weeks with no

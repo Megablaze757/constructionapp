@@ -748,6 +748,8 @@ INSERT INTO automations (id, name, template_key, enabled, trigger_type, trigger_
    json('[{"type":"notify_owner","message":"\"{task_title}\" has been sitting with {person_name} for {days_late} days past its date. Chase it, reassign it, or drop it."}]'));
 
 -- ===== 0007_users.sql =====
+-- live-safe: may be applied to a database with real data in it
+--
 -- Per-user accounts.
 --
 -- Replaces a single shared OWNER_TOKEN, which could not be revoked for one

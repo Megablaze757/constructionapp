@@ -298,6 +298,11 @@ own jobs and tasks.
 
 ### If you deployed before logins existed
 
+If you deploy from CI, this is already handled — see
+[Deploying the Worker from CI instead](#deploying-the-worker-from-ci-instead),
+which creates the database if it is missing and applies the right migrations
+either way. By hand:
+
 `npm run db:remote` is a **reset**, not a migration: `0001_init.sql` drops every
 table and rebuilds. Do not run it against a database with your work in it. Apply
 the one file instead:
@@ -307,9 +312,17 @@ cd worker
 npx wrangler d1 execute builderos-quoting --remote --file=migrations/0007_users.sql
 ```
 
-That file is the only one here with no `DROP` and `IF NOT EXISTS` throughout, so
-it is safe to run against a live database and safe to run twice — existing
-logins survive it.
+A migration that may be applied to a live database says so on its first line:
+
+```sql
+-- live-safe: may be applied to a database with real data in it
+```
+
+`worker/test/migrations.test.js` holds that claim to its meaning — no `DROP`, no
+`DELETE`, no `ALTER TABLE`, no unguarded `INSERT`, and `IF NOT EXISTS` on every
+`CREATE` — so a file carrying the marker is safe to run against a live database
+and safe to run twice. Existing logins survive it. Today `0007_users.sql` is the
+only one.
 
 Until you do, the Worker says so rather than failing opaquely: the Team screen
 reports that logins are not set up, any key other than `OWNER_TOKEN` is refused
@@ -319,6 +332,35 @@ it.
 ---
 
 ## Deploying the Worker from CI instead
+
+Set these under **Settings → Secrets and variables → Actions**, and every push
+to `main` deploys itself.
+
+| | Name | What it is |
+| --- | --- | --- |
+| Secret | `CLOUDFLARE_API_TOKEN` | A token with **D1:Edit** and **Workers Scripts:Edit**. Create it at Cloudflare → My Profile → API Tokens. |
+| Secret | `CLOUDFLARE_ACCOUNT_ID` | On the right of your Cloudflare dashboard home. |
+| Secret | `OWNER_TOKEN` | One you invent — the key you sign in with. Make it long and random. |
+| Secret | `GROQ_API_KEY` | Optional. Without it, drafting falls back to the job template with every line flagged, which is free and still correct. |
+| Variable | `DEPLOY_WORKER` | `true`. Without it the deploy job skips itself, and the run is still green — check the job, not the run. |
+| Variable | `API_BASE` | Your Worker's URL. You will not know it until the first deploy prints it, so set it after. |
+
+The workflow refuses to start if `OWNER_TOKEN` is missing, before it creates
+anything: a Worker deployed without it accepts no login at all, because the
+built-in owner is the only account a fresh database has.
+
+It then creates the D1 database if there is not one, points `wrangler.toml` at
+it for that run — the id is account-specific and never committed — applies
+migrations, deploys, and sets the secrets. Migrations are chosen by what it
+finds: the full set to an empty database, and only the `-- live-safe:` ones to a
+database that already holds work, so a deploy can never reset a live business.
+
+The last step is yours. The published site keeps running on-device until
+`API_BASE` is set, because a workflow cannot write a repository variable. The
+deploy writes the URL and that instruction into its own summary, so it is in
+front of you when you need it. Set it, re-run **Deploy web to GitHub Pages**,
+and the site is live against the Worker.
+
 
 [`deploy-worker.yml`](../.github/workflows/deploy-worker.yml) runs the test suite
 and then deploys on any push touching `worker/`. It needs two repository

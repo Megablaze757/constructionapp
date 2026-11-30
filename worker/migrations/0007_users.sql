@@ -1,3 +1,5 @@
+-- live-safe: may be applied to a database with real data in it
+--
 -- Per-user accounts.
 --
 -- Replaces a single shared OWNER_TOKEN, which could not be revoked for one
