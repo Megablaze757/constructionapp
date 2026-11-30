@@ -296,6 +296,26 @@ People on site do not need a login at all. Send them their **crew link** from th
 same screen: it is scoped to one person, needs no password, and shows only their
 own jobs and tasks.
 
+### If you deployed before logins existed
+
+`npm run db:remote` is a **reset**, not a migration: `0001_init.sql` drops every
+table and rebuilds. Do not run it against a database with your work in it. Apply
+the one file instead:
+
+```bash
+cd worker
+npx wrangler d1 execute builderos-quoting --remote --file=migrations/0007_users.sql
+```
+
+That file is the only one here with no `DROP` and `IF NOT EXISTS` throughout, so
+it is safe to run against a live database and safe to run twice — existing
+logins survive it.
+
+Until you do, the Worker says so rather than failing opaquely: the Team screen
+reports that logins are not set up, any key other than `OWNER_TOKEN` is refused
+with the same message, and `OWNER_TOKEN` keeps working so you can get in and fix
+it.
+
 ---
 
 ## Deploying the Worker from CI instead

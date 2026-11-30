@@ -88,6 +88,9 @@ export default {
       if (path.startsWith('/q/')) return await clientRoutes(path, request, env, ctxo);
       return fail(404, 'Not found', {}, ctxo);
     } catch (err) {
+      // A setup step the owner can actually take is not an internal error, and
+      // reporting it as one buries the one sentence that fixes it.
+      if (err instanceof NeedsMigration) return fail(503, err.message, { setup: true }, ctxo);
       console.error('unhandled', err?.stack || err);
       return fail(500, 'Internal error', { detail: String(err?.message || err) }, ctxo);
     }
@@ -95,6 +98,23 @@ export default {
 };
 
 /* ------------------------------------------------------------------ owner */
+
+/** Thrown to turn a missing `users` table into advice rather than a 500. */
+class NeedsMigration extends Error {}
+
+async function usersOrAdvice(D1, run) {
+  try {
+    return await run();
+  } catch (err) {
+    if (/no such table: users/i.test(err.message || '')) {
+      throw new NeedsMigration(
+        'Logins are not set up on this Worker yet. Apply migrations/0007_users.sql to its '
+        + 'database and reload — see the Logins section of docs/deployment.md.',
+      );
+    }
+    throw err;
+  }
+}
 
 async function ownerRoutes(path, request, env, ctxo) {
   const D1 = env.DB;
@@ -290,11 +310,15 @@ async function ownerRoutes(path, request, env, ctxo) {
   /* ------------------------------------------------------------- accounts */
 
   if (resource === 'users' && !id && method === 'GET') {
-    const { results } = await D1.prepare(
+    // Same reason as the fallback in auth.js: a Worker deployed before accounts
+    // existed has no `users` table, and the owner's first stop when they want
+    // to hand out a login is this list. A raw D1 error here would send them
+    // looking for a bug instead of running one file.
+    const { results } = await usersOrAdvice(D1, () => D1.prepare(
       `SELECT u.id, u.name, u.role, u.active, u.created_at, u.last_seen_at, p.name AS person_name
          FROM users u LEFT JOIN people p ON p.id = u.person_id
         ORDER BY u.active DESC, u.name`,
-    ).all();
+    ).all(), ctxo);
     return json({
       users: (results ?? []).map((u) => ({ ...u, active: !!u.active })),
       roles: ROLES,

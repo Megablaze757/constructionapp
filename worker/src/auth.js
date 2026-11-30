@@ -82,10 +82,27 @@ export async function authenticate(request, env, db) {
 
   if (!db) return { ok: false, error: 'Unauthorized.' };
 
-  const row = await db
-    .prepare('SELECT id, name, role, active FROM users WHERE token_hash = ?1')
-    .bind(await hashToken(token))
-    .first();
+  let row;
+  try {
+    row = await db
+      .prepare('SELECT id, name, role, active FROM users WHERE token_hash = ?1')
+      .bind(await hashToken(token))
+      .first();
+  } catch (err) {
+    // An already-deployed Worker that has not had the accounts migration
+    // applied has no `users` table. Without this it answers every non-owner
+    // key with a 500, which tells the owner nothing and tells them to look in
+    // the wrong place. The built-in owner key is checked above and still works,
+    // so this is recoverable from the dashboard rather than a lock-out.
+    if (/no such table: users/i.test(err.message || '')) {
+      return {
+        ok: false,
+        error: 'Logins are not set up on this Worker yet. Apply migrations/0007_users.sql '
+          + 'to its database, then sign in with the owner key to issue logins.',
+      };
+    }
+    throw err;
+  }
 
   if (!row) return { ok: false, error: 'Unauthorized.' };
   // A deactivated account is told so rather than given a generic refusal: the

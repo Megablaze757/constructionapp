@@ -25,6 +25,7 @@ DROP TABLE IF EXISTS quote_photos;     -- 0003
 DROP TABLE IF EXISTS job_assignments;  -- 0004
 DROP TABLE IF EXISTS job_sops;         -- 0004
 DROP TABLE IF EXISTS invoices;         -- 0004
+DROP TABLE IF EXISTS users;            -- 0007, before people: it references it
 DROP TABLE IF EXISTS people;           -- 0004
 DROP TABLE IF EXISTS sops;             -- 0004
 DROP TABLE IF EXISTS jobs_new;         -- 0004, if its table rebuild was interrupted
@@ -758,10 +759,15 @@ INSERT INTO automations (id, name, template_key, enabled, trigger_type, trigger_
 -- Tokens are stored as a SHA-256 hash and never in the clear, so a copy of this
 -- database — which in on-device mode is a file the owner can email themselves —
 -- is not a set of working credentials.
+--
+-- Everything here is IF NOT EXISTS and there is no DROP, which makes this the
+-- one file in this directory that is safe to run against a live database on its
+-- own. That matters: 0001 rebuilds the world, so an owner who has already
+-- deployed cannot get this table by re-running the set without losing their
+-- business. They can run this file by itself. The reset path still works
+-- because 0001 drops `users` along with everything else.
 
-DROP TABLE IF EXISTS users;
-
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
   id           TEXT PRIMARY KEY,
   -- Optional link to the staff directory, so one person is one person whether
   -- they are being paid, assigned a task, or signing in.
@@ -776,5 +782,5 @@ CREATE TABLE users (
 
 -- Every authenticated request looks a token up by its hash, so this is the
 -- index that matters.
-CREATE INDEX idx_users_token ON users (token_hash);
-CREATE INDEX idx_users_active ON users (active, name);
+CREATE INDEX IF NOT EXISTS idx_users_token ON users (token_hash);
+CREATE INDEX IF NOT EXISTS idx_users_active ON users (active, name);

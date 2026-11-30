@@ -147,3 +147,36 @@ test('every role in the table is a declared role, and vice versa', () => {
   assert.deepEqual(ROLES.sort(), Object.keys(CAPABILITIES).sort());
   assert.deepEqual(ROLES.sort(), ['office', 'owner', 'viewer']);
 });
+
+test('a Worker without the accounts migration says so instead of failing opaquely', async () => {
+  // An owner who deployed before this existed has no `users` table. The 500
+  // they would otherwise get names nothing they can act on.
+  const broken = {
+    prepare: () => ({ bind: () => ({ first: async () => { throw new Error('D1_ERROR: no such table: users'); } }) }),
+  };
+  const res = await authenticate(req('somebody-elses-key'), { OWNER_TOKEN: 'owner-key' }, broken);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /0007_users\.sql/);
+  assert.match(res.error, /owner key/i);
+});
+
+test('and the owner can still get in to fix it', async () => {
+  const broken = {
+    prepare: () => ({ bind: () => ({ first: async () => { throw new Error('no such table: users'); } }) }),
+  };
+  const res = await authenticate(req('owner-key'), { OWNER_TOKEN: 'owner-key' }, broken);
+  assert.equal(res.ok, true);
+  assert.equal(res.actor.role, 'owner');
+});
+
+test('any other database fault is not swallowed', async () => {
+  // Reporting a real D1 outage as "run a migration" would send the owner off
+  // to change their schema over a transient fault.
+  const broken = {
+    prepare: () => ({ bind: () => ({ first: async () => { throw new Error('D1_ERROR: network'); } }) }),
+  };
+  await assert.rejects(
+    () => authenticate(req('somebody-elses-key'), { OWNER_TOKEN: 'owner-key' }, broken),
+    /network/,
+  );
+});
