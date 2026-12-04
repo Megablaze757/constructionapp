@@ -131,9 +131,29 @@ export default async function run() {
 
   step('Confirm and send');
   await page.fill('#client_summary', 'Rear scaffold — 2 lifts, roofer access.');
-  await page.click('.line button[data-confirm]');
-  await page.waitForTimeout(1000);
-  check(!await page.locator('#send-btn').isDisabled(), 'Send unlocks once confirmed', 'Send still blocked');
+
+  // Confirm every line still waiting, not just the first. Re-drafting from a
+  // photo and then from a plan can leave more than one, and how many is not
+  // something this journey should be pinned to. Each click is awaited on the
+  // button going away rather than on a fixed sleep, which is what made this
+  // flaky under load.
+  let confirmed = 0;
+  for (let guard = 0; guard < 12; guard += 1) {
+    const pending = page.locator('.line button[data-confirm]');
+    if (!await pending.count()) break;
+    const first = pending.first();
+    await first.click();
+    await first.waitFor({ state: 'detached', timeout: 20000 }).catch(() => {});
+    confirmed += 1;
+  }
+
+  await page.waitForFunction(
+    () => !document.getElementById('send-btn').disabled, null, { timeout: 20000 },
+  ).catch(() => {});
+  check(!await page.locator('#send-btn').isDisabled(),
+    `Send unlocks once all ${confirmed} flagged line(s) are confirmed`,
+    `Send still blocked after confirming ${confirmed} line(s); `
+    + `${await page.locator('.line button[data-confirm]').count()} still waiting`);
   // The photo re-draft moved the quantities, so what the client should see is
   // whatever the builder is showing now — not the number from the first draft.
   const quoted = (await page.textContent('#total')).trim();
