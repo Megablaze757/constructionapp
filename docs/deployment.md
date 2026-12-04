@@ -268,9 +268,46 @@ a different database.
 
 ## Logins
 
-Everyone who uses the dashboard signs in with their own key. Issue them on
-**Team** → *Who can sign in*; the key is shown once and only its hash is stored,
-so if it is lost you issue a new one rather than look the old one up.
+Everyone who uses the dashboard signs in with their own username and password.
+Issue them on **Team** → *Who can sign in*: you set a password to start them
+off, they are made to choose their own the first time they sign in, and after
+that nobody — including you — can look it up.
+
+### How the password is handled
+
+The password never reaches the Worker. The browser derives a proof from it with
+PBKDF2-HMAC-SHA256 at 600,000 iterations (the current OWASP figure) and sends
+that; the Worker stores one SHA-256 of the proof. So the database holds neither
+the password nor a credential that could be replayed from it.
+
+The slow half runs in the browser for a plain reason: a Worker on Cloudflare's
+free plan gets **10ms of CPU per request**, and 600,000 iterations is hundreds
+of milliseconds. Doing it server-side would fail outright, and quietly lowering
+the work factor to fit would be a security decision made by a billing plan.
+Moving it to the browser keeps the full cost an attacker has to pay per guess,
+just at the other end of the wire. It is not a substitute for HTTPS: the proof
+is replayable in transit exactly as a password would be.
+
+The parameters are stored per password, so they can be raised later without
+locking out everybody whose password predates the change.
+
+Other things worth knowing:
+
+- Eight wrong guesses locks that login for fifteen minutes, and says so.
+- A username that does not exist gets a salt that is well-formed, stable and
+  wrong, and then the same refusal as a wrong password — so the sign-in page is
+  not a list of who works here.
+- Sessions last 30 days and expire on their own, which a pasted key never did.
+- Setting somebody's password signs out all their other devices. Changing your
+  own signs out the others but not the screen you are standing at.
+
+### Access keys
+
+The older pasted keys still work, and are still the right thing for software
+rather than people — a script, or an integration. Issue one from a login's
+**Issue an access key**. `OWNER_TOKEN` remains the built-in owner key and is a
+Cloudflare secret rather than a password, so it is changed with
+`wrangler secret put OWNER_TOKEN`.
 
 | Role | Can | Cannot |
 | --- | --- | --- |

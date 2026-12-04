@@ -67,12 +67,35 @@
     <label>Who on the team is this? <span class="muted">(optional)</span>
       <select id="l-person"><option value="">Not on the team list</option></select>
     </label>
+
+    <div id="l-credentials">
+      <label>Username <span class="muted">(what they type to sign in)</span>
+        <input type="text" id="l-username" autocomplete="off" autocapitalize="off"
+               autocorrect="off" spellcheck="false" placeholder="e.g. ellie">
+      </label>
+      <label>A password to start them off
+        <input type="password" id="l-password" autocomplete="new-password">
+      </label>
+      <label class="inline-check">
+        <input type="checkbox" id="l-show-password">
+        <span>Show it, so you can read it out</span>
+      </label>
+      <div id="l-strength"></div>
+      <p class="muted">
+        They will be asked to change it the first time they sign in, so it does
+        not matter that you know it.
+      </p>
+    </div>
+
     <div class="btn-row">
       <button class="btn" value="cancel" type="submit">Cancel</button>
       <button class="btn btn-primary" value="save" type="submit">Create the login</button>
     </div>
+    <button class="btn" id="l-password-btn" type="button" hidden>
+      Set a new password
+    </button>
     <button class="btn" id="l-reissue" value="reissue" type="submit" hidden>
-      Issue a new key
+      Issue an access key <span class="muted">(for software, not people)</span>
     </button>
     <button class="btn btn-danger" id="l-off" value="off" type="submit" hidden>
       Turn this login off
@@ -83,7 +106,24 @@
   </form>
 </dialog>
 
-<!-- A new key, shown once -->
+<!-- What to pass on, after creating a login -->
+<dialog id="handover-dialog">
+  <form method="dialog" class="card-body">
+    <h2>Tell them this</h2>
+    <div class="key-reveal" id="handover"></div>
+    <div class="btn-row">
+      <button class="btn btn-primary" id="copy-handover" type="button">Copy</button>
+    </div>
+    <p class="muted">
+      Say it to them rather than sending it, if you can. They will be asked to
+      change the password the first time they sign in, and after that nobody —
+      including you — can look it up.
+    </p>
+    <button class="btn" value="close" type="submit">Done</button>
+  </form>
+</dialog>
+
+<!-- A new access key, shown once -->
 <dialog id="key-dialog">
   <form method="dialog" class="card-body">
     <h2>Their key — copy it now</h2>

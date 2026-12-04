@@ -1,5 +1,10 @@
 import './pwa.js';
 import { api, requireSession, signOut, allowed, isLocal, price, formatDate, esc, ApiError } from './api.js';
+// The same derivation the sign-in page uses, from the Worker's own source, so
+// a password set here is one that can be signed in with.
+import {
+  KDF, kdfLabel, deriveProof, randomHex, passwordProblems, usernameProblems,
+} from './worker/password.js';
 
 const $ = (id) => document.getElementById(id);
 let people = [];
@@ -241,7 +246,11 @@ function loginRow(u) {
           ${u.active ? '' : '<span class="tag">turned off</span>'}
         </div>
         <div class="login-meta">
-          ${esc(u.role)} · ${esc(seen)}${u.person_name ? ` · on the team as ${esc(u.person_name)}` : ''}
+          ${esc(u.role)} ·
+          ${u.has_password
+            ? `signs in as <strong>${esc(u.username)}</strong>${u.must_change ? ' (has not chosen their own password yet)' : ''}`
+            : 'access key only — no password'} ·
+          ${esc(seen)}${u.signed_in_devices ? ` · signed in on ${u.signed_in_devices} device${u.signed_in_devices === 1 ? '' : 's'}` : ''}${u.person_name ? ` · on the team as ${esc(u.person_name)}` : ''}
         </div>
       </div>
       <button class="btn btn-sm" type="button" data-login="${esc(u.id)}">manage</button>
@@ -253,6 +262,14 @@ const loginDialog = $('login-dialog');
 function openLoginDialog(id) {
   editingLogin = id || null;
   const u = id ? logins.find((x) => x.id === id) : null;
+
+  // Credentials are set when the login is created, or deliberately replaced
+  // later — not quietly editable alongside a change of name.
+  $('l-credentials').hidden = !!u;
+  $('l-username').value = '';
+  $('l-password').value = '';
+  $('l-strength').innerHTML = '';
+  $('l-password-btn').hidden = !u;
 
   $('login-title').textContent = u ? `${u.name}'s login` : 'Give someone a login';
   $('l-name').value = u?.name || '';
@@ -303,20 +320,87 @@ loginDialog.addEventListener('close', async () => {
 
     if (editingLogin) {
       await api.patchUser(editingLogin, { name, role });
-      banner('ok', 'Saved.');
+      // A password only changes when one was actually typed, so saving a name
+      // does not quietly sign everybody out.
+      if ($('l-password').value) {
+        if (!await setPasswordFor(editingLogin)) return;
+      } else {
+        banner('ok', 'Saved.');
+      }
     } else {
-      const { user, token } = await api.createUser({
+      const username = $('l-username').value.trim();
+      const password = $('l-password').value;
+      const problems = [
+        ...usernameProblems(username),
+        ...passwordProblems(password, { name, username }),
+      ];
+      if (problems.length) return banner('bad', problems.map(esc).join(' '));
+
+      const { user } = await api.createUser({
         name,
         role,
         person_id: $('l-person').value || null,
       });
-      showKey(user.name, token, 'Give them this and they can sign in on their own phone.');
+      // The login exists before it has a password, so a failure here leaves a
+      // login nobody can use rather than a password with no login. The former
+      // is visible on this screen and fixable; the latter is neither.
+      try {
+        await setPassword(user.id, username, password);
+      } catch (err) {
+        banner('bad', `<strong>${esc(user.name)}'s login was created, but the password was not set.</strong> `
+          + `${esc(err.message)} Use "Set a new password" on their row.`);
+        return loadLogins();
+      }
+      showHandover(name, username, password);
     }
     await loadLogins();
   } catch (err) {
     reportError(err);
   }
 });
+
+/**
+ * Derive and store a password for somebody else.
+ *
+ * The derivation happens here, in this browser, so the password itself never
+ * reaches the Worker — the owner typing it is the only place it exists.
+ */
+async function setPassword(userId, username, password) {
+  const salt = randomHex(16);
+  const proof = await deriveProof(password, salt, KDF);
+  await api.setUserPassword(userId, {
+    username, salt, proof, kdf: kdfLabel(KDF), must_change: true,
+  });
+}
+
+/** Replace an existing login's password, from the manage dialog. */
+async function setPasswordFor(userId) {
+  const u = logins.find((x) => x.id === userId);
+  const username = ($('l-username').value.trim() || u?.username || '').trim();
+  const password = $('l-password').value;
+  const problems = [
+    ...usernameProblems(username),
+    ...passwordProblems(password, { name: u?.name || '', username }),
+  ];
+  if (problems.length) { banner('bad', problems.map(esc).join(' ')); return false; }
+  try {
+    await setPassword(userId, username, password);
+    showHandover(u?.name || 'them', username, password);
+    return true;
+  } catch (err) {
+    reportError(err);
+    return false;
+  }
+}
+
+let handoverText = '';
+
+/** What to pass on. The owner typed it, so showing it back reveals nothing. */
+function showHandover(name, username, password) {
+  handoverText = `Username: ${username}\nPassword: ${password}`;
+  $('handover').textContent = handoverText;
+  $('handover-dialog').showModal();
+}
 
 /** A key is shown once, here, because only its hash is kept. */
 function showKey(name, token, note) {
@@ -333,6 +417,43 @@ $('copy-key').addEventListener('click', async (e) => {
     // Clipboard access needs a secure context and permission; selecting the
     // text is the fallback that always works.
     getSelection().selectAllChildren($('key-value'));
+    e.currentTarget.textContent = 'Press ⌘/Ctrl+C';
+  }
+});
+
+/* --------------------------------------------------------- password bits */
+
+$('l-show-password').addEventListener('change', (e) => {
+  $('l-password').type = e.target.checked ? 'text' : 'password';
+});
+
+/** Say what is wrong while it is being typed, not after Save. */
+$('l-password').addEventListener('input', () => {
+  const pw = $('l-password').value;
+  const box = $('l-strength');
+  if (!pw) { box.innerHTML = ''; return; }
+  const problems = passwordProblems(pw, {
+    name: $('l-name').value, username: $('l-username').value,
+  });
+  box.innerHTML = problems.length
+    ? `<div class="notice notice-warn"><ul>${problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>`
+    : '<div class="notice notice-ok">That will do.</div>';
+});
+
+/** Opening the password half for an existing login. */
+$('l-password-btn').addEventListener('click', () => {
+  const u = logins.find((x) => x.id === editingLogin);
+  $('l-credentials').hidden = false;
+  $('l-username').value = u?.username || '';
+  $('l-password').focus();
+});
+
+$('copy-handover').addEventListener('click', async (e) => {
+  try {
+    await navigator.clipboard.writeText(handoverText);
+    e.currentTarget.textContent = 'Copied ✓';
+  } catch {
+    getSelection().selectAllChildren($('handover'));
     e.currentTarget.textContent = 'Press ⌘/Ctrl+C';
   }
 });

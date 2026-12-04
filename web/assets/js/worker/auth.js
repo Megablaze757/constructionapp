@@ -88,11 +88,45 @@ export async function authenticate(request, env, db) {
 
   if (!db) return { ok: false, error: 'Unauthorized.' };
 
+  const presented = await hashToken(token);
+
+  // A session, from signing in with a username and password. Checked first
+  // because it is now the ordinary way in; an access key is the exception.
   let row;
+  try {
+    const session = await db.prepare(
+      `SELECT u.id, u.name, u.role, u.active, s.id AS session_id, s.expires_at
+         FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = ?1`,
+    ).bind(presented).first();
+
+    if (session) {
+      if (!session.active) {
+        return { ok: false, error: 'That login has been turned off. Ask the owner to re-enable it.' };
+      }
+      // Expiry is enforced on read rather than by deleting rows on a timer,
+      // so a session cannot outlive its date because a cleanup job did not run.
+      if (expired(session.expires_at)) {
+        return { ok: false, error: 'You have been signed out. Sign in again.', expired: true };
+      }
+      return {
+        ok: true,
+        actor: {
+          id: session.id, name: session.name, role: session.role,
+          session_id: session.session_id, via: 'session',
+        },
+      };
+    }
+  } catch (err) {
+    // A deployment without the sessions table still has to let access keys and
+    // the built-in owner through, so this falls past rather than failing.
+    if (!/no such table: sessions/i.test(err.message || '')) throw err;
+  }
+
   try {
     row = await db
       .prepare('SELECT id, name, role, active FROM users WHERE token_hash = ?1')
-      .bind(await hashToken(token))
+      .bind(presented)
       .first();
   } catch (err) {
     // An already-deployed Worker that has not had the accounts migration
@@ -116,7 +150,14 @@ export async function authenticate(request, env, db) {
   // revoked login from a typo.
   if (!row.active) return { ok: false, error: 'That login has been turned off. Ask the owner to re-enable it.' };
 
-  return { ok: true, actor: { id: row.id, name: row.name, role: row.role } };
+  return { ok: true, actor: { id: row.id, name: row.name, role: row.role, via: 'key' } };
+}
+
+/** True when an ISO-ish timestamp is in the past. */
+export function expired(at, now = Date.now()) {
+  if (!at) return true;
+  const t = Date.parse(`${String(at).replace(' ', 'T')}${/[Zz+]/.test(at) ? '' : 'Z'}`);
+  return Number.isNaN(t) || t <= now;
 }
 
 /**

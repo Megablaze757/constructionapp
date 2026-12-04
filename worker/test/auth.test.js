@@ -16,14 +16,36 @@ const req = (token) => new Request('https://x.test/api/quotes', {
   headers: token ? { Authorization: `Bearer ${token}` } : {},
 });
 
-/** A stand-in for D1 holding one users row. */
-const dbWith = (row) => ({
-  prepare: () => ({
-    bind: (hash) => ({
-      first: async () => (row && row.token_hash === hash ? row : null),
-    }),
-  }),
+/**
+ * A stand-in for D1.
+ *
+ * It reads the SQL, because authenticate() now asks two different questions —
+ * is this a session, and is this an access key — and a fake that answered both
+ * the same way would let a users row pass as a session and prove nothing.
+ *
+ * @param {object|null} user     a row in `users`, matched on token_hash
+ * @param {object|null} session  a row in `sessions` joined to its user
+ * @param {string[]} missing     tables this deployment does not have
+ */
+const db = ({ user = null, session = null, missing = [] } = {}) => ({
+  prepare: (sql) => {
+    const table = /FROM sessions/i.test(sql) ? 'sessions'
+      : /FROM user_passwords/i.test(sql) ? 'user_passwords' : 'users';
+    return {
+      bind: (hash) => ({
+        first: async () => {
+          if (missing.includes(table)) throw new Error(`D1_ERROR: no such table: ${table}`);
+          if (table === 'sessions') return session && session.token_hash === hash ? session : null;
+          return user && user.token_hash === hash ? user : null;
+        },
+        run: async () => ({ meta: { changes: 1 } }),
+      }),
+    };
+  },
 });
+
+/** The old name, kept so the existing tests read the same. */
+const dbWith = (row) => db({ user: row });
 
 /* ----------------------------------------------------------- the token */
 
@@ -151,9 +173,7 @@ test('every role in the table is a declared role, and vice versa', () => {
 test('a Worker without the accounts migration says so instead of failing opaquely', async () => {
   // An owner who deployed before this existed has no `users` table. The 500
   // they would otherwise get names nothing they can act on.
-  const broken = {
-    prepare: () => ({ bind: () => ({ first: async () => { throw new Error('D1_ERROR: no such table: users'); } }) }),
-  };
+  const broken = db({ missing: ['users', 'sessions', 'user_passwords'] });
   const res = await authenticate(req('somebody-elses-key'), { OWNER_TOKEN: 'owner-key' }, broken);
   assert.equal(res.ok, false);
   assert.match(res.error, /0007_users\.sql/);
@@ -161,9 +181,7 @@ test('a Worker without the accounts migration says so instead of failing opaquel
 });
 
 test('and the owner can still get in to fix it', async () => {
-  const broken = {
-    prepare: () => ({ bind: () => ({ first: async () => { throw new Error('no such table: users'); } }) }),
-  };
+  const broken = db({ missing: ['users', 'sessions', 'user_passwords'] });
   const res = await authenticate(req('owner-key'), { OWNER_TOKEN: 'owner-key' }, broken);
   assert.equal(res.ok, true);
   assert.equal(res.actor.role, 'owner');
@@ -192,4 +210,79 @@ test('CIS splits the clerical half from the half that changes what tax is paid',
   // Reading is reading.
   assert.equal(required('GET', 'cis'), 'read');
   assert.equal(required('GET', 'settings'), 'read');
+});
+
+/* ---------------------------------------------------------------- sessions */
+
+import { expired } from '../src/auth.js';
+
+const future = () => new Date(Date.now() + 86400000).toISOString().replace('T', ' ').slice(0, 19);
+const past = () => new Date(Date.now() - 86400000).toISOString().replace('T', ' ').slice(0, 19);
+
+test('a session signs you in, and says so', async () => {
+  const token = 'a-session-token';
+  const res = await authenticate(req(token), {}, db({
+    session: {
+      id: 'usr_1', name: 'Ellie', role: 'office', active: 1,
+      session_id: 'ses_1', expires_at: future(), token_hash: await hashToken(token),
+    },
+  }));
+  assert.equal(res.ok, true);
+  assert.equal(res.actor.name, 'Ellie');
+  assert.equal(res.actor.session_id, 'ses_1');
+  assert.equal(res.actor.via, 'session', 'so a screen can tell a password login from a pasted key');
+});
+
+test('an expired session is refused, in words that say what to do', async () => {
+  const token = 'an-old-session';
+  const res = await authenticate(req(token), {}, db({
+    session: {
+      id: 'usr_1', name: 'Ellie', role: 'office', active: 1,
+      session_id: 'ses_1', expires_at: past(), token_hash: await hashToken(token),
+    },
+  }));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /signed out/i);
+  assert.equal(res.expired, true);
+});
+
+test('a session belonging to a turned-off login is refused', async () => {
+  const token = 'tok';
+  const res = await authenticate(req(token), {}, db({
+    session: {
+      id: 'usr_1', name: 'Ellie', role: 'office', active: 0,
+      session_id: 'ses_1', expires_at: future(), token_hash: await hashToken(token),
+    },
+  }));
+  assert.equal(res.ok, false);
+  assert.match(res.error, /turned off/i);
+});
+
+test('an access key still works alongside sessions', async () => {
+  // Existing keys must not stop working the day passwords arrive.
+  const key = 'an-access-key';
+  const res = await authenticate(req(key), {}, db({
+    user: { id: 'usr_2', name: 'Kaz', role: 'office', active: 1, token_hash: await hashToken(key) },
+  }));
+  assert.equal(res.ok, true);
+  assert.equal(res.actor.via, 'key');
+});
+
+test('a deployment with no sessions table still lets keys through', async () => {
+  const key = 'an-access-key';
+  const res = await authenticate(req(key), {}, db({
+    user: { id: 'usr_2', name: 'Kaz', role: 'office', active: 1, token_hash: await hashToken(key) },
+    missing: ['sessions'],
+  }));
+  assert.equal(res.ok, true, 'the sessions lookup must not break a Worker that predates it');
+});
+
+test('expiry is read in UTC, whatever the format', () => {
+  assert.equal(expired('2020-01-01 00:00:00'), true);
+  assert.equal(expired('2099-01-01 00:00:00'), false);
+  assert.equal(expired('2099-01-01T00:00:00Z'), false);
+  assert.equal(expired(null), true, 'no expiry is not an eternal session');
+  assert.equal(expired('not a date'), true);
+  // The boundary is "at or before now", so a session cannot live one tick past.
+  assert.equal(expired('2026-06-01T00:00:00Z', Date.parse('2026-06-01T00:00:00Z')), true);
 });

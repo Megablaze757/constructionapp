@@ -20,28 +20,59 @@
   <div id="state"></div>
 
   <div class="card" id="signin-card" hidden>
-    <h2>Your access key</h2>
+    <h2>Sign in</h2>
     <div class="card-body">
-      <p class="muted" id="who-for">
-        Paste the access key the owner gave you. It is a long line of letters and
-        numbers, not a password you chose.
-      </p>
-      <label>Access key
-        <input type="password" id="key" autocomplete="current-password"
+      <label>Username
+        <input type="text" id="username" autocomplete="username"
                autocapitalize="off" autocorrect="off" spellcheck="false"
-               placeholder="e.g. 9u8vj265efre…">
+               placeholder="e.g. ellie">
+      </label>
+      <label>Password
+        <input type="password" id="password" autocomplete="current-password">
       </label>
       <label class="inline-check">
-        <input type="checkbox" id="show-key">
-        <span>Show the key</span>
+        <input type="checkbox" id="show-password">
+        <span>Show the password</span>
       </label>
       <button class="btn btn-primary" id="signin-btn" type="button">Sign in</button>
       <p class="muted">
-        The key is kept in this browser on this device, and sent to your server
-        with each request. Anyone who can unlock this phone can use it — so lock
-        your phone, and tell the owner if you lose it. They can turn the key off
-        without changing anyone else's.
+        Your password never leaves this device — it is scrambled here first, and
+        only the scrambled form is sent. If you forget it, the owner can set you
+        a new one; nobody can look up the old one.
       </p>
+      <details>
+        <summary class="muted">I was given a long access key instead</summary>
+        <div class="card-body">
+          <p class="muted">
+            Older logins are a key you paste rather than a password you type.
+            Both work.
+          </p>
+          <label>Access key
+            <input type="password" id="key" autocomplete="off"
+                   autocapitalize="off" autocorrect="off" spellcheck="false">
+          </label>
+          <button class="btn" id="key-btn" type="button">Sign in with a key</button>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <!-- Shown when the owner set the password and it has not been changed yet. -->
+  <div class="card" id="change-card" hidden>
+    <h2>Choose your own password</h2>
+    <div class="card-body">
+      <p class="muted" id="change-why"></p>
+      <label>Current password
+        <input type="password" id="old-password" autocomplete="current-password">
+      </label>
+      <label>New password
+        <input type="password" id="new-password" autocomplete="new-password">
+      </label>
+      <label>New password again
+        <input type="password" id="new-password-2" autocomplete="new-password">
+      </label>
+      <div id="strength"></div>
+      <button class="btn btn-primary" id="change-btn" type="button">Change it</button>
     </div>
   </div>
 
@@ -52,6 +83,7 @@
       <div id="can-do"></div>
       <div class="btn-row">
         <a class="btn btn-primary" href="dashboard.html">Open the dashboard →</a>
+        <button class="btn" id="change-link" type="button" hidden>Change my password</button>
         <button class="btn btn-danger" id="signout-btn" type="button">Sign out of this device</button>
       </div>
     </div>
@@ -71,6 +103,11 @@
 
 <script type="module">
   import { api, ownerToken, session, signOut, isLocal, esc, ApiError, API_BASE } from './assets/js/api.js';
+  // The derivation parameters come from the Worker's own source, so the two
+  // ends cannot drift apart and leave everybody unable to sign in.
+  import {
+    KDF, kdfLabel, deriveProof, randomHex, passwordProblems, MIN_LENGTH,
+  } from './assets/js/worker/password.js';
 
   const ROLE_BLURB = {
     owner: 'Everything, including rates, templates and who else can sign in.',
@@ -81,19 +118,20 @@
   const el = (id) => document.getElementById(id);
   const state = el('state');
   const next = new URLSearchParams(location.search).get('next') || 'dashboard.html';
-
   /** Only ever same-page names, so a crafted ?next= cannot send anyone off-site. */
   const safeNext = /^[A-Za-z0-9_.-]+\.html(\?[^#]*)?$/.test(next) ? next : 'dashboard.html';
 
-  function notice(tone, html) {
-    state.innerHTML = `<div class="notice notice-${tone}">${html}</div>`;
-  }
+  let me = null;
 
-  function showSignedIn(s) {
+  const notice = (tone, html) =>
+    (state.innerHTML = `<div class="notice notice-${tone}">${html}</div>`);
+
+  function showSignedIn(you) {
     el('signin-card').hidden = true;
     el('signed-in-card').hidden = false;
-    el('signed-in-as').innerHTML = `<strong>${esc(s.you.name)}</strong> — ${esc(s.you.role)} login`;
-    el('can-do').innerHTML = `<p class="muted">${esc(ROLE_BLURB[s.you.role] || '')}</p>`;
+    el('signed-in-as').innerHTML = `<strong>${esc(you.name)}</strong> — ${esc(you.role)} login`;
+    el('can-do').innerHTML = `<p class="muted">${esc(ROLE_BLURB[you.role] || '')}</p>`;
+    el('change-link').hidden = !me || !me.username;
   }
 
   async function boot() {
@@ -101,7 +139,7 @@
     try {
       s = await session();
     } catch (err) {
-      notice('bad', `<strong>Could not check that key.</strong> ${esc(err.message)}`);
+      notice('bad', `<strong>Could not check that login.</strong> ${esc(err.message)}`);
     }
 
     // Local mode has no second person to authorise against — the database is
@@ -118,32 +156,94 @@
       return;
     }
 
-    if (s) { showSignedIn(s); return; }
+    if (s) {
+      me = s;
+      if (s.must_change_password) {
+        el('change-card').hidden = false;
+        el('change-why').textContent =
+          'The owner set this password, so they know it. Choose your own before you carry on.';
+        notice('warn', '<strong>Choose your own password.</strong>');
+        el('signed-in-card').hidden = false;
+        el('signed-in-as').innerHTML = `<strong>${esc(s.you.name)}</strong> — ${esc(s.you.role)} login`;
+        return;
+      }
+      showSignedIn(s.you);
+      return;
+    }
 
     el('signin-card').hidden = false;
     if (!API_BASE) {
       notice('warn', '<strong>No server is configured.</strong> Set <code>apiBase</code> in '
         + 'config.js, or open the app with <code>?local=1</code> to work on this device.');
     }
-    el('key').focus();
+    el('username').focus();
   }
 
-  async function trySignIn() {
-    const key = el('key').value.trim();
-    if (!key) { notice('warn', 'Paste the key you were given.'); return; }
+  /* ----------------------------------------------------------- signing in */
+
+  async function signIn() {
+    const username = el('username').value.trim();
+    const password = el('password').value;
+    if (!username || !password) { notice('warn', 'Enter your username and password.'); return; }
 
     const btn = el('signin-btn');
     btn.disabled = true;
-    btn.textContent = 'Checking…';
-    notice('info', 'Checking that key with your server…');
+    btn.textContent = 'Signing in…';
+    // The derivation takes a noticeable moment on purpose — that slowness is
+    // what makes a stolen database hard to crack — so it is explained rather
+    // than left looking like the app has hung.
+    notice('info', 'Scrambling your password on this device…');
 
-    // Stored first because the only way to check a key is to use it. It is
-    // removed again on a refusal, so a bad key is never left behind.
+    try {
+      const { salt, kdf } = await api.loginChallenge(username);
+      const proof = await deriveProof(password, salt, parseKdfOr(kdf));
+      const res = await api.login(username, proof);
+
+      ownerToken.set(res.token);
+      me = null;
+      if (res.must_change_password) {
+        notice('warn', `<strong>Welcome, ${esc(res.you.name)}.</strong> Choose your own password before you carry on.`);
+        el('signin-card').hidden = true;
+        el('change-card').hidden = false;
+        el('old-password').value = password;
+        el('change-why').textContent =
+          'The owner set this password, so they know it. Choose your own before you carry on.';
+        el('new-password').focus();
+        return;
+      }
+      notice('ok', `<strong>Welcome, ${esc(res.you.name)}.</strong> Opening the app…`);
+      setTimeout(() => location.replace(safeNext), 500);
+    } catch (err) {
+      ownerToken.clear();
+      const status = err instanceof ApiError ? err.status : 0;
+      notice(status === 429 ? 'warn' : 'bad',
+        status === 401 || status === 429 || status === 403
+          ? `<strong>${esc(err.message)}</strong>`
+          : `<strong>Could not reach your server.</strong> ${esc(err.message)}`);
+      el('password').select();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Sign in';
+    }
+  }
+
+  function parseKdfOr(label) {
+    const m = /^PBKDF2-(SHA-\d+)-(\d+)-(\d+)$/.exec(String(label || ''));
+    return m
+      ? { name: 'PBKDF2', hash: m[1], iterations: Number(m[2]), bytes: Number(m[3]) }
+      : KDF;
+  }
+
+  /* ------------------------------------------------- the older key path */
+
+  async function signInWithKey() {
+    const key = el('key').value.trim();
+    if (!key) { notice('warn', 'Paste the key you were given.'); return; }
+    notice('info', 'Checking that key with your server…');
     ownerToken.set(key);
     try {
       const s = await api.me();
       notice('ok', `<strong>Welcome, ${esc(s.you.name)}.</strong> Opening the app…`);
-      showSignedIn(s);
       setTimeout(() => location.replace(safeNext), 500);
     } catch (err) {
       ownerToken.clear();
@@ -151,21 +251,79 @@
       notice('bad', is401
         ? `<strong>That key was not accepted.</strong> ${esc(err.message)} `
           + 'Check you copied all of it, with no spaces at either end.'
-        : `<strong>Could not reach your server to check it.</strong> ${esc(err.message)} `
-          + 'The key may be fine — try again when you have signal.');
-      el('key').select();
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Sign in';
+        : `<strong>Could not reach your server to check it.</strong> ${esc(err.message)}`);
     }
   }
 
-  el('signin-btn').addEventListener('click', trySignIn);
-  el('key').addEventListener('keydown', (e) => { if (e.key === 'Enter') trySignIn(); });
-  el('show-key').addEventListener('change', (e) => {
-    el('key').type = e.target.checked ? 'text' : 'password';
+  /* ------------------------------------------------- changing a password */
+
+  function checkStrength() {
+    const pw = el('new-password').value;
+    const again = el('new-password-2').value;
+    const box = el('strength');
+    if (!pw) { box.innerHTML = ''; return false; }
+
+    const problems = passwordProblems(pw, {
+      name: me?.you?.name || '',
+      username: me?.username || el('username').value,
+    });
+    if (again && pw !== again) problems.push('The two do not match.');
+
+    box.innerHTML = problems.length
+      ? `<div class="notice notice-warn"><ul>${problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>`
+      : '<div class="notice notice-ok">That will do nicely.</div>';
+    return problems.length === 0;
+  }
+
+  async function changePassword() {
+    if (!checkStrength()) { notice('warn', 'Fix the password first.'); return; }
+    const btn = el('change-btn');
+    btn.disabled = true;
+    btn.textContent = 'Changing…';
+    try {
+      const current = el('old-password').value;
+      const me0 = me || await session();
+      const username = me0?.username || el('username').value.trim();
+
+      // The current password is proved under the salt it was set with, and the
+      // new one gets a fresh salt of its own.
+      const { salt: oldSalt, kdf: oldKdf } = await api.loginChallenge(username);
+      const currentProof = await deriveProof(current, oldSalt, parseKdfOr(oldKdf));
+      const salt = randomHex(16);
+      const proof = await deriveProof(el('new-password').value, salt, KDF);
+
+      await api.changeMyPassword({ current_proof: currentProof, salt, proof, kdf: kdfLabel(KDF) });
+      notice('ok', '<strong>Changed.</strong> Your other devices have been signed out. Opening the app…');
+      setTimeout(() => location.replace(safeNext), 800);
+    } catch (err) {
+      notice('bad', `<strong>${esc(err.message)}</strong>`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Change it';
+    }
+  }
+
+  /* --------------------------------------------------------------- wiring */
+
+  el('signin-btn').addEventListener('click', signIn);
+  el('key-btn').addEventListener('click', signInWithKey);
+  el('change-btn').addEventListener('click', changePassword);
+  for (const id of ['username', 'password']) {
+    el(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') signIn(); });
+  }
+  for (const id of ['new-password', 'new-password-2']) {
+    el(id).addEventListener('input', checkStrength);
+  }
+  el('show-password').addEventListener('change', (e) => {
+    el('password').type = e.target.checked ? 'text' : 'password';
   });
-  el('signout-btn').addEventListener('click', () => {
+  el('change-link').addEventListener('click', () => {
+    el('change-card').hidden = false;
+    el('change-why').textContent = 'Pick something you will remember. Length matters more than symbols.';
+    el('old-password').focus();
+  });
+  el('signout-btn').addEventListener('click', async () => {
+    try { await api.logout(); } catch { /* a dead token is already signed out */ }
     signOut();
     location.reload();
   });

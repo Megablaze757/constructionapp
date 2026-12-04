@@ -21,9 +21,29 @@ export default async function run() {
 
   /* --------------------------------------------------- who is deducted what */
 
-  step('Say what HMRC said when the subcontractor was verified');
+  step('It opens on the tax month that is actually running');
   await owner.goto(`${WEB}/cis.html`);
   await owner.waitForSelector('#people .line', { timeout: 20000 });
+
+  // A tax month runs the 6th to the 5th, so for the first five days of a
+  // calendar month the month in progress is the previous one. Picking a proxy
+  // date inside the calendar month gets this wrong, silently, five days in
+  // every thirty — and the screen then shows an empty return that looks
+  // correct.
+  const defaults = await owner.evaluate(() => {
+    const sel = document.getElementById('month');
+    return { value: sel.value, label: sel.options[sel.selectedIndex].textContent };
+  });
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const { start, end } = await owner.evaluate(async (v) => {
+    const { taxMonthFor } = await import('./assets/js/worker/cis.js');
+    return taxMonthFor(v);
+  }, defaults.value);
+  check(todayIso >= start && todayIso <= end,
+    `today (${todayIso}) is inside the month it opened on (${start} to ${end})`,
+    `it opened on ${start}–${end}, which does not contain today (${todayIso})`);
+
+  step('Say what HMRC said when the subcontractor was verified');
 
   const assumed = await owner.textContent('#people');
   check(/not set — assuming 20%/.test(assumed),

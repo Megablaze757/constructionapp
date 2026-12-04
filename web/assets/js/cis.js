@@ -1,5 +1,10 @@
 import './pwa.js';
 import { api, requireSession, signOut, allowed, price, formatDate, esc, ApiError } from './api.js';
+// The Worker's own tax-month arithmetic, so the month this screen asks for is
+// the month the Worker thinks it asked for. A proxy date — "the 20th of the
+// calendar month" — is wrong for the first five days of every month, when the
+// tax month running is still the previous one.
+import { taxMonthFor, previousTaxMonth } from './worker/cis.js';
 
 /**
  * The Construction Industry Scheme screen.
@@ -39,14 +44,21 @@ async function boot() {
 /** The last twelve tax months, named the way HMRC names them. */
 function buildMonths() {
   const sel = $('month');
-  const now = new Date();
+  const today = new Date().toISOString().slice(0, 10);
+
+  let period = taxMonthFor(today);
   const opts = [];
   for (let i = 0; i < 12; i++) {
-    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 20));
-    opts.push(d.toISOString().slice(0, 10));
+    // Any date inside the period identifies it; its own start is the safest,
+    // because it is in the period by definition.
+    opts.push({
+      value: period.start,
+      label: i === 0 ? `This month — ${period.label}` : period.label,
+    });
+    period = previousTaxMonth(period);
   }
-  sel.innerHTML = opts.map((d, i) =>
-    `<option value="${d}">${i === 0 ? 'This month' : d.slice(0, 7)}</option>`).join('');
+  sel.innerHTML = opts.map((o) =>
+    `<option value="${o.value}">${esc(o.label)}</option>`).join('');
   sel.addEventListener('change', load);
 }
 
@@ -64,8 +76,6 @@ async function load() {
 function render() {
   $('banner').innerHTML = '';
   renderDeadlines();
-  $('month').options[$('month').selectedIndex].textContent =
-    $('month').selectedIndex === 0 ? 'This month' : data.period.label;
   $('period-note').textContent =
     `${data.period.label}. A payment belongs to the month it was paid in, not the month it was invoiced.`;
   renderReturn();

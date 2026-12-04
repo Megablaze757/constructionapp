@@ -13,8 +13,12 @@
  *           never cost, never margin, never the AI's notes to the owner.
  */
 
-import { json, fail, corsHeaders, newId, randomToken } from './http.js';
-import { authenticate, can, required, hashToken, ROLES, CAPABILITIES } from './auth.js';
+import { json, fail, corsHeaders, newId, randomToken, safeEqual } from './http.js';
+import { authenticate, can, required, hashToken, expired, ROLES, CAPABILITIES } from './auth.js';
+import {
+  KDF, kdfLabel, parseKdf, randomHex, hashProof, decoySalt, passwordProblems,
+  usernameProblems, normaliseUsername, lockoutState, MAX_ATTEMPTS, LOCKOUT_MINUTES, MIN_LENGTH,
+} from './password.js';
 import { priceLine, totalQuote, sendBlockers, money } from './pricing.js';
 import { requestDraft, aiConfigured } from './groq.js';
 import { ruleDraft } from './rule-draft.js';
@@ -93,6 +97,7 @@ export default {
           ctxo,
         );
       }
+      if (path.startsWith('/session')) return await sessionRoutes(path, request, env, ctxo);
       if (path.startsWith('/api/')) return await ownerRoutes(path, request, env, ctxo);
       if (path.startsWith('/crew/')) return await crewRoutes(path, request, env, ctxo);
       if (path.startsWith('/q/')) return await clientRoutes(path, request, env, ctxo);
@@ -106,6 +111,134 @@ export default {
     }
   },
 };
+
+/* --------------------------------------------------------------- sign in */
+
+/**
+ * Signing in, which by definition cannot require being signed in.
+ *
+ * Two steps, because the browser does the slow half of the hashing and needs
+ * the salt before it can start — see worker/src/password.js.
+ *
+ *   POST /session/challenge  {username}            → {salt, kdf}
+ *   POST /session            {username, proof}     → {token, you}
+ *   DELETE /session                                → ends this one
+ *
+ * An unknown username gets a well-formed decoy salt and then fails at
+ * verification, so this is not a way to find out who works here.
+ */
+async function sessionRoutes(path, request, env, ctxo) {
+  const D1 = env.DB;
+  const seg = path.split('/').filter(Boolean);   // ['session', ...]
+  const method = request.method;
+
+  const secret = env.OWNER_TOKEN || env.SESSION_SECRET || 'builderos';
+
+  /** How long a session lasts. Long enough to not be a nuisance on site. */
+  const SESSION_DAYS = 30;
+
+  if (!D1) return fail(503, 'No database configured.', {}, ctxo);
+
+  const row = async (username) => {
+    try {
+      return await D1.prepare(
+        `SELECT p.*, u.name, u.role, u.active
+           FROM user_passwords p JOIN users u ON u.id = p.user_id
+          WHERE p.username = ?1`,
+      ).bind(username).first();
+    } catch (err) {
+      if (/no such table: user_passwords/i.test(err.message || '')) return undefined;
+      throw err;
+    }
+  };
+
+  if (seg[1] === 'challenge' && method === 'POST') {
+    const body = await readJson(request);
+    const username = normaliseUsername(body.username);
+    if (!username) return fail(400, 'Enter your username.', {}, ctxo);
+
+    const found = await row(username);
+    // The same shape either way. A real salt for a real account; a stable,
+    // well-formed decoy otherwise, so the attempt fails at the password rather
+    // than telling an outsider which usernames exist.
+    return json({
+      salt: found ? found.salt : await decoySalt(username, secret),
+      kdf: found ? found.kdf : kdfLabel(KDF),
+    }, ctxo);
+  }
+
+  if (seg.length === 1 && method === 'POST') {
+    const body = await readJson(request);
+    const username = normaliseUsername(body.username);
+    const proof = String(body.proof || '');
+    if (!username || !proof) return fail(400, 'Enter your username and password.', {}, ctxo);
+
+    const found = await row(username);
+    const REFUSED = 'That username and password do not match. Check both, and mind the caps lock.';
+
+    // The work is the same whether or not the account exists, so the answer
+    // takes about as long either way.
+    const presented = await hashProof(proof);
+    if (!found) return fail(401, REFUSED, {}, ctxo);
+
+    const lock = lockoutState(found);
+    if (lock.locked) {
+      return fail(429,
+        `Too many wrong attempts. Try again in ${lock.minutes_remaining} minute`
+        + `${lock.minutes_remaining === 1 ? '' : 's'}, or ask the owner to set you a new password.`,
+        { minutes_remaining: lock.minutes_remaining }, ctxo);
+    }
+    if (!found.active) {
+      return fail(403, 'That login has been turned off. Ask the owner to re-enable it.', {}, ctxo);
+    }
+
+    if (!safeEqual(presented, found.proof_hash)) {
+      const attempts = (found.failed_attempts || 0) + 1;
+      const lockNow = attempts >= MAX_ATTEMPTS;
+      await D1.prepare(
+        `UPDATE user_passwords SET failed_attempts = ?2,
+            locked_until = CASE WHEN ?3 = 1 THEN datetime('now', '+${LOCKOUT_MINUTES} minutes') ELSE locked_until END
+          WHERE user_id = ?1`,
+      ).bind(found.user_id, lockNow ? 0 : attempts, lockNow ? 1 : 0).run();
+      return fail(401, REFUSED, { attempts_remaining: Math.max(0, MAX_ATTEMPTS - attempts) }, ctxo);
+    }
+
+    // Right. Clear the counter and start a session.
+    await D1.prepare(
+      'UPDATE user_passwords SET failed_attempts = 0, locked_until = NULL WHERE user_id = ?1',
+    ).bind(found.user_id).run();
+
+    const token = randomHex(32);
+    await D1.prepare(
+      `INSERT INTO sessions (id, user_id, token_hash, expires_at, last_seen_at, user_agent)
+       VALUES (?1,?2,?3, datetime('now', '+${SESSION_DAYS} days'), datetime('now'), ?4)`,
+    ).bind(
+      newId('ses'), found.user_id, await hashToken(token),
+      String(request.headers.get('User-Agent') || '').slice(0, 200),
+    ).run();
+    await D1.prepare("UPDATE users SET last_seen_at = datetime('now') WHERE id = ?1")
+      .bind(found.user_id).run();
+
+    return json({
+      token,
+      you: { id: found.user_id, name: found.name, role: found.role },
+      must_change_password: !!found.must_change,
+      expires_in_days: SESSION_DAYS,
+    }, ctxo);
+  }
+
+  if (seg.length === 1 && method === 'DELETE') {
+    const who = await authenticate(request, env, D1);
+    if (who.ok && who.actor.session_id) {
+      await D1.prepare('DELETE FROM sessions WHERE id = ?1').bind(who.actor.session_id).run();
+    }
+    // Signing out is never an error. A token that was already dead is a
+    // signed-out device, which is the state the caller asked for.
+    return json({ signed_out: true }, ctxo);
+  }
+
+  return fail(404, 'Not found', {}, ctxo);
+}
 
 /* ------------------------------------------------------------------ owner */
 
@@ -168,10 +301,61 @@ async function ownerRoutes(path, request, env, ctxo) {
       await D1.prepare("UPDATE users SET last_seen_at = datetime('now') WHERE id = ?1")
         .bind(who.actor.id).run();
     }
+    let login = null;
+    try {
+      login = await D1?.prepare(
+        'SELECT username, must_change, changed_at FROM user_passwords WHERE user_id = ?1',
+      ).bind(who.actor.id).first();
+    } catch { /* a deployment without the passwords table still answers */ }
+
     return json({
       you: who.actor,
       capabilities: CAPABILITIES[who.actor.role] || [],
+      username: login?.username || null,
+      must_change_password: !!login?.must_change,
+      // So the screen can say "signed in with a key" rather than offering a
+      // password change to somebody who has no password.
+      signed_in_with: who.actor.via || 'key',
     }, ctxo);
+  }
+
+  /** Change your own password. Anybody can do this; it is their own login. */
+  if (resource === 'me' && id === 'password' && method === 'POST') {
+    const body = await readJson(request);
+    if (who.actor.built_in) {
+      return fail(400,
+        'You are signed in with the Worker\'s own owner key, which is a Cloudflare secret rather '
+        + 'than a password. Change it with `wrangler secret put OWNER_TOKEN`.', {}, ctxo);
+    }
+    const existing = await D1.prepare(
+      'SELECT username, salt, proof_hash FROM user_passwords WHERE user_id = ?1',
+    ).bind(who.actor.id).first();
+    if (!existing) return fail(400, 'You do not have a password yet. Ask the owner to set one.', {}, ctxo);
+
+    // Proving the current one, so a borrowed phone cannot be used to lock the
+    // owner out of their own login.
+    if (!safeEqual(await hashProof(String(body.current_proof || '')), existing.proof_hash)) {
+      return fail(401, 'That is not your current password.', {}, ctxo);
+    }
+    const proof = String(body.proof || '').trim();
+    const salt = String(body.salt || '').trim();
+    const kdf = parseKdf(body.kdf);
+    if (!/^[0-9a-f]{64}$/.test(proof) || !/^[0-9a-f]{16,}$/.test(salt) || !kdf) {
+      return fail(400, 'Bad password proof.', {}, ctxo);
+    }
+
+    await D1.prepare(
+      `UPDATE user_passwords SET salt = ?2, proof_hash = ?3, kdf = ?4, must_change = 0,
+          failed_attempts = 0, locked_until = NULL, changed_at = datetime('now')
+        WHERE user_id = ?1`,
+    ).bind(who.actor.id, salt, await hashProof(proof), String(body.kdf)).run();
+
+    // Every other device, but not this one — changing your password should not
+    // sign you out of the screen you are standing at.
+    await D1.prepare('DELETE FROM sessions WHERE user_id = ?1 AND id != ?2')
+      .bind(who.actor.id, who.actor.session_id || '').run();
+
+    return json({ ok: true, note: 'Your other devices have been signed out.' }, ctxo);
   }
 
   if (resource === 'templates' && !id && method === 'GET') {
@@ -325,12 +509,24 @@ async function ownerRoutes(path, request, env, ctxo) {
     // to hand out a login is this list. A raw D1 error here would send them
     // looking for a bug instead of running one file.
     const { results } = await usersOrAdvice(D1, () => D1.prepare(
-      `SELECT u.id, u.name, u.role, u.active, u.created_at, u.last_seen_at, p.name AS person_name
-         FROM users u LEFT JOIN people p ON p.id = u.person_id
+      `SELECT u.id, u.name, u.role, u.active, u.created_at, u.last_seen_at,
+              p.name AS person_name, w.username, w.must_change, w.changed_at AS password_set_at,
+              (SELECT COUNT(*) FROM sessions s
+                WHERE s.user_id = u.id AND s.expires_at > datetime('now')) AS signed_in_devices
+         FROM users u
+         LEFT JOIN people p ON p.id = u.person_id
+         LEFT JOIN user_passwords w ON w.user_id = u.id
         ORDER BY u.active DESC, u.name`,
     ).all(), ctxo);
     return json({
-      users: (results ?? []).map((u) => ({ ...u, active: !!u.active })),
+      users: (results ?? []).map((u) => ({
+        ...u,
+        active: !!u.active,
+        must_change: !!u.must_change,
+        // A login with no username cannot be signed into with a password; it
+        // is an older key-only one, and the screen has to say so.
+        has_password: !!u.username,
+      })),
       roles: ROLES,
       // The owner is signed in with the Worker's own token rather than an
       // account, so they do not appear in the list and cannot lock themselves
@@ -382,6 +578,57 @@ async function ownerRoutes(path, request, env, ctxo) {
     if (!res.meta?.changes) return fail(404, 'No such login.', {}, ctxo);
     const row = await D1.prepare('SELECT id, name, role, active FROM users WHERE id = ?1').bind(id).first();
     return json({ user: { ...row, active: !!row.active } }, ctxo);
+  }
+
+  /**
+   * Give a login a username and a password.
+   *
+   * The owner sets the first one, so it is marked must_change: a password that
+   * was said out loud in a van should not still be in use next month.
+   */
+  if (resource === 'users' && id && action === 'password' && method === 'POST') {
+    const body = await readJson(request);
+    const user = await D1.prepare('SELECT id, name FROM users WHERE id = ?1').bind(id).first();
+    if (!user) return fail(404, 'No such login.', {}, ctxo);
+
+    const username = normaliseUsername(body.username);
+    const uProblems = usernameProblems(username);
+    if (uProblems.length) return fail(400, uProblems.join(' '), {}, ctxo);
+
+    // The browser derived the proof, so the Worker never sees the password and
+    // cannot check its strength. The client checks it against the same rules
+    // from the same module; this re-checks what it can — that a proof and salt
+    // of the right shape arrived under parameters we recognise.
+    const salt = String(body.salt || '').trim();
+    const proof = String(body.proof || '').trim();
+    const kdf = parseKdf(body.kdf);
+    if (!/^[0-9a-f]{16,}$/.test(salt)) return fail(400, 'Bad salt.', {}, ctxo);
+    if (!/^[0-9a-f]{64}$/.test(proof)) return fail(400, 'Bad password proof.', {}, ctxo);
+    if (!kdf || kdf.iterations < 100000) {
+      return fail(400, 'That password was not hashed strongly enough to store.', {}, ctxo);
+    }
+
+    const taken = await D1.prepare(
+      'SELECT user_id FROM user_passwords WHERE username = ?1 AND user_id != ?2',
+    ).bind(username, id).first();
+    if (taken) return fail(409, `Someone already signs in as "${username}". Pick another.`, {}, ctxo);
+
+    await D1.prepare(
+      `INSERT INTO user_passwords (user_id, username, salt, proof_hash, kdf, must_change, changed_at)
+       VALUES (?1,?2,?3,?4,?5,?6, datetime('now'))
+       ON CONFLICT(user_id) DO UPDATE SET
+         username = ?2, salt = ?3, proof_hash = ?4, kdf = ?5, must_change = ?6,
+         failed_attempts = 0, locked_until = NULL, changed_at = datetime('now')`,
+    ).bind(id, username, salt, await hashProof(proof), String(body.kdf), body.must_change === false ? 0 : 1).run();
+
+    // Every other device signed in as them stops. Setting a password is what
+    // you do when you think somebody else has the old one.
+    await D1.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(id).run();
+
+    return json({
+      ok: true, user_id: id, username,
+      note: 'Their other devices have been signed out.',
+    }, ctxo);
   }
 
   /** Re-issue. The old token stops working the moment this returns. */

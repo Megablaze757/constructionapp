@@ -10,7 +10,7 @@
  * at all rather than merely load and then fail.
  */
 
-const CACHE = 'builderos-shell-v14';
+const CACHE = 'builderos-shell-v15';
 const SHELL = [
   './',
   './index.html',
@@ -61,7 +61,7 @@ const SHELL = [
   // missing file means local mode does not start at all offline.
   ...[
     'auth', 'automation', 'cis', 'dashboard', 'db', 'delegation', 'groq', 'http',
-    'index', 'invoicing', 'messaging', 'pricing', 'quote-import', 'reliability',
+    'index', 'invoicing', 'messaging', 'password', 'pricing', 'quote-import', 'reliability',
     'rule-draft', 'schema', 'templates', 'variance',
   ].map((m) => `./assets/js/worker/${m}.js`),
 ];

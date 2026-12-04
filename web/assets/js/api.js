@@ -239,6 +239,17 @@ export const api = {
   /** Who this device is signed in as, and what that login may do. */
   me: () => request('/api/me'),
 
+  // Signing in. Two steps because the browser does the slow half of the
+  // password hashing and needs the salt before it can start — see
+  // worker/src/password.js. The challenge is unauthenticated by definition.
+  loginChallenge: (username) =>
+    request('/session/challenge', { method: 'POST', body: { username }, auth: false }),
+  login: (username, proof) =>
+    request('/session', { method: 'POST', body: { username, proof }, auth: false }),
+  logout: () => request('/session', { method: 'DELETE' }),
+  changeMyPassword: (body) => request('/api/me/password', { method: 'POST', body }),
+  setUserPassword: (id, body) => request(`/api/users/${id}/password`, { method: 'POST', body }),
+
   // Accounts. Owner only — every one of these needs the `admin` capability,
   // so the screens that call them are gated on `allowed('admin')` first.
   listUsers: () => request('/api/users'),
