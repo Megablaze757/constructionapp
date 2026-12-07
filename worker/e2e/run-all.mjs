@@ -19,6 +19,7 @@ const JOURNEYS = [
   ['Their own quote — imported as a template and price book', './import.mjs'],
   ['Accounts — two people, two logins, one business', './accounts.mjs'],
   ['CIS — deductions, the monthly return, and the statements', './cis.mjs'],
+  ['VAT — the reverse charge, and what is actually owed', './vat.mjs'],
 ];
 
 const only = process.argv[2];

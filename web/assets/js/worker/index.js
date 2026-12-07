@@ -46,6 +46,10 @@ import {
 } from './automation.js';
 import { deliver, driverName, resolveRecipient, DRIVERS } from './messaging.js';
 import {
+  invoiceVat, invoiceBlockers, normaliseVatNumber,
+  VAT_RATES, VAT_RATE_KEYS, END_USER_REASONS, REVIEWED as VAT_REVIEWED,
+} from './vat.js';
+import {
   calculateDeduction, monthlyReturn, statementFor, taxMonthFor, previousTaxMonth,
   CIS_STATUSES, CIS_STATUS_KEYS, REVIEWED as CIS_REVIEWED,
 } from './cis.js';
@@ -840,6 +844,21 @@ async function ownerRoutes(path, request, env, ctxo) {
     return fail(404, 'Not found', {}, ctxo);
   }
 
+  if (resource === 'vat' && method === 'GET') {
+    const { results } = await D1.prepare('SELECT key, value FROM settings').all();
+    const cfg = Object.fromEntries((results ?? []).map((r) => [r.key, r.value]));
+    return json({
+      registered: cfg.vat_registered === '1',
+      vat_number: cfg.vat_number || null,
+      rates: VAT_RATES,
+      reasons: END_USER_REASONS,
+      rules_reviewed: VAT_REVIEWED,
+      disclaimer: 'This works out the treatment from what you tell it about the job and the '
+        + 'customer. It is a record and a check, not tax advice — and whether work is '
+        + 'zero-rated or reduced-rated is yours to determine, not something this can infer.',
+    }, ctxo);
+  }
+
   if (resource === 'settings' && method === 'GET') {
     const { results } = await D1.prepare('SELECT key, value, updated_at FROM settings ORDER BY key').all();
     return json({ settings: Object.fromEntries((results ?? []).map((r) => [r.key, r.value])) }, ctxo);
@@ -848,9 +867,17 @@ async function ownerRoutes(path, request, env, ctxo) {
   if (resource === 'settings' && method === 'PATCH') {
     const body = await readJson(request);
     // An allowlist, so a typo cannot quietly create a setting nothing reads.
-    const ALLOWED = ['employer_reference'];
+    const ALLOWED = ['employer_reference', 'vat_registered', 'vat_number'];
     const unknown = Object.keys(body).filter((k) => !ALLOWED.includes(k));
     if (unknown.length) return fail(400, `Not a setting: ${unknown.join(', ')}.`, {}, ctxo);
+
+    // A VAT number that is a typo is worse than none: it goes on every invoice
+    // and the customer's accountant is the one who finds out.
+    if (body.vat_number !== undefined) {
+      const checked = normaliseVatNumber(body.vat_number);
+      if (!checked.ok) return fail(400, checked.error, {}, ctxo);
+      body.vat_number = checked.value;
+    }
 
     for (const [key, value] of Object.entries(body)) {
       await D1.prepare(
@@ -880,7 +907,10 @@ async function ownerRoutes(path, request, env, ctxo) {
 
   if (resource === 'reports' && id === 'cash' && method === 'GET') {
     const invoices = await db.listInvoices(D1);
-    return json(summariseInvoices(invoices, today()), ctxo);
+    const summary = summariseInvoices(invoices, today());
+    // The cash screen renders these rows directly, so they carry the same VAT
+    // treatment the invoice list shows.
+    return json({ ...summary, invoices: await withVat(D1, invoices) }, ctxo);
   }
 
   // The single pane of glass (system spec §3).
@@ -1768,6 +1798,30 @@ async function sopRoutes(id, request, env, ctxo) {
   return fail(404, 'Not found', {}, ctxo);
 }
 
+/**
+ * Invoices with their VAT treatment attached.
+ *
+ * Shared by the invoice list and the cash report, because an invoice that says
+ * "reverse charge" in one place and nothing in the other is worse than one that
+ * says nothing anywhere.
+ */
+async function withVat(D1, rows) {
+  let vat = [];
+  try {
+    ({ results: vat } = await D1.prepare('SELECT * FROM invoice_vat').all());
+  } catch (err) {
+    // A deployment that predates VAT still lists its invoices.
+    if (!/no such table: invoice_vat/i.test(err.message || '')) throw err;
+  }
+  const byId = new Map((vat ?? []).map((v) => [v.invoice_id, v]));
+  return rows.map((i) => ({
+    ...invoiceState(i, today()),
+    // Absent rather than assumed: an invoice raised before VAT was set up has
+    // no treatment on record, and saying "no VAT" would be a claim.
+    vat: byId.get(i.id) || null,
+  }));
+}
+
 /* ------------------------------------------------------ Phase 0: invoices */
 
 async function invoiceRoutes(id, request, env, ctxo) {
@@ -1775,14 +1829,15 @@ async function invoiceRoutes(id, request, env, ctxo) {
   const method = request.method;
 
   if (!id && method === 'GET') {
-    const rows = await db.listInvoices(D1);
-    return json({ invoices: rows.map((i) => invoiceState(i, today())) }, ctxo);
+    return json({ invoices: await withVat(D1, await db.listInvoices(D1)) }, ctxo);
   }
 
   if (!id && method === 'POST') {
     const body = await readJson(request);
-    const amount = Number(body.amount);
-    if (!Number.isFinite(amount) || amount < 0) return fail(400, 'A valid amount is required.', {}, ctxo);
+    // `net` is what the work is worth before VAT. `amount` is accepted for
+    // anything that predates VAT and means the same thing when no VAT applies.
+    const net = Number(body.net !== undefined ? body.net : body.amount);
+    if (!Number.isFinite(net) || net < 0) return fail(400, 'A valid amount is required.', {}, ctxo);
 
     let clientName = String(body.client_name || '').trim();
     let jobId = body.job_id || null;
@@ -1799,15 +1854,64 @@ async function invoiceRoutes(id, request, env, ctxo) {
     const due = body.due_on
       || new Date(Date.parse(`${issued}T00:00:00Z`) + 14 * 864e5).toISOString().slice(0, 10);
 
+    // What VAT, if any. Worked out here rather than sent in, so the figure on
+    // the invoice is the one the rules produce.
+    const { results: settingRows } = await D1.prepare('SELECT key, value FROM settings').all();
+    const cfg = Object.fromEntries((settingRows ?? []).map((r) => [r.key, r.value]));
+
+    const customerVat = normaliseVatNumber(body.customer_vat_number);
+    if (!customerVat.ok) return fail(400, customerVat.error, {}, ctxo);
+
+    let v;
+    try {
+      v = invoiceVat({
+        net,
+        we_are_vat_registered: cfg.vat_registered === '1',
+        rate_key: body.vat_rate_key || 'standard',
+        customer_vat_registered: !!body.customer_vat_registered,
+        customer_cis_registered: !!body.customer_cis_registered,
+        not_reverse_charge_reason: body.not_reverse_charge_reason || null,
+      });
+    } catch (err) {
+      return fail(400, err.message, {}, ctxo);
+    }
+
+    const blockers = invoiceBlockers({
+      treatment: v.treatment,
+      vat_number: cfg.vat_number,
+      customer_vat_number: customerVat.value,
+    });
+    // Only refused on send. A draft is where you notice what is missing.
+    if (blockers.length && body.status === 'sent') {
+      return fail(400, `This cannot go out yet: ${blockers.join('; ')}.`, { blockers }, ctxo);
+    }
+
     const invId = newId('inv');
     await D1.prepare(
       `INSERT INTO invoices (id, job_id, number, client_name, amount, status, issued_on, due_on, notes)
        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)`,
-    ).bind(invId, jobId, number, clientName, money(amount),
+    ).bind(invId, jobId, number, clientName,
+      // What they owe you: the gross normally, the net under the reverse charge.
+      v.due,
       body.status === 'sent' ? 'sent' : 'draft', issued, due, body.notes || null).run();
 
-    const rows = await db.listInvoices(D1);
-    return json({ invoices: rows.map((i) => invoiceState(i, today())) }, { ...ctxo, status: 201 });
+    await D1.prepare(
+      `INSERT INTO invoice_vat
+         (invoice_id, net, rate_key, rate, vat, gross, treatment,
+          customer_vat_registered, customer_cis_registered, customer_vat_number,
+          not_reverse_charge_reason, because)
+       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)`,
+    ).bind(
+      invId, v.net, v.rate_key, v.rate, v.vat, v.gross, v.treatment,
+      body.customer_vat_registered ? 1 : 0, body.customer_cis_registered ? 1 : 0,
+      customerVat.value, body.not_reverse_charge_reason || null, v.because,
+    ).run();
+
+    return json({
+      invoices: await withVat(D1, await db.listInvoices(D1)),
+      vat: v,
+      blockers,
+    }, { ...ctxo, status: 201 });
   }
 
   if (id && method === 'PATCH') {
@@ -1850,8 +1954,7 @@ async function invoiceRoutes(id, request, env, ctxo) {
     if (!sets.length) return fail(400, 'No updatable fields supplied', {}, ctxo);
     await D1.prepare(`UPDATE invoices SET ${sets.join(', ')} WHERE id = ?1`).bind(...binds).run();
 
-    const rows = await db.listInvoices(D1);
-    return json({ invoices: rows.map((i) => invoiceState(i, today())) }, ctxo);
+    return json({ invoices: await withVat(D1, await db.listInvoices(D1)) }, ctxo);
   }
 
   return fail(404, 'Not found', {}, ctxo);

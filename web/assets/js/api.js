@@ -331,6 +331,7 @@ export const api = {
   deleteCisPayment: (id) => request(`/api/cis/payments/${id}`, { method: 'DELETE' }),
   cisStatement: (personId, month) =>
     request(`/api/cis/statements/${personId}${month ? `?month=${encodeURIComponent(month)}` : ''}`),
+  vat: () => request('/api/vat'),
   settings: () => request('/api/settings'),
   saveSettings: (body) => request('/api/settings', { method: 'PATCH', body }),
 

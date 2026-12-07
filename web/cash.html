@@ -30,6 +30,22 @@
     <div class="lines" id="chase"></div>
   </div>
 
+  <!-- Your own VAT position, which decides every invoice from here on. -->
+  <div class="card">
+    <h2>VAT</h2>
+    <div class="card-body">
+      <label class="inline-check">
+        <input type="checkbox" id="vat-registered">
+        <span>My business is VAT registered</span>
+      </label>
+      <label id="vat-number-row" hidden>My VAT number
+        <input type="text" id="vat-number" autocomplete="off" placeholder="GB123456789">
+      </label>
+      <p class="muted" id="vat-note"></p>
+      <button class="btn" id="save-vat" type="button">Save</button>
+    </div>
+  </div>
+
   <!-- Money going out to HMRC, with the hardest deadline in the business. -->
   <div class="card" id="cis-card" hidden>
     <h2>CIS <span class="badge" id="cis-badge">—</span></h2>
@@ -54,9 +70,37 @@
     <label>Client
       <input type="text" id="i-client" autocomplete="off">
     </label>
-    <label>Amount (£)
+    <label>Amount before VAT (£)
       <input type="number" id="i-amount" min="0" step="0.01" inputmode="decimal">
     </label>
+
+    <!-- Only asked when there is VAT to ask about. -->
+    <div id="i-vat-block" hidden>
+      <label>What kind of work is this?
+        <select id="i-rate"></select>
+      </label>
+      <p class="muted" id="i-rate-blurb"></p>
+
+      <label class="inline-check">
+        <input type="checkbox" id="i-customer-vat">
+        <span>The customer is VAT registered</span>
+      </label>
+      <label class="inline-check" id="i-cis-row" hidden>
+        <input type="checkbox" id="i-customer-cis">
+        <span>…and reports under CIS (they are a building business)</span>
+      </label>
+      <label id="i-customer-vatno-row" hidden>Their VAT number
+        <input type="text" id="i-customer-vatno" autocomplete="off" placeholder="GB123456789">
+      </label>
+      <label id="i-reason-row" hidden>Have they told you, in writing, that they are an end user?
+        <select id="i-reason">
+          <option value="">No — apply the reverse charge</option>
+        </select>
+      </label>
+
+      <div class="notice notice-info" id="i-vat-preview"></div>
+    </div>
+
     <label>Due date
       <input type="text" id="i-due" placeholder="YYYY-MM-DD (blank = 14 days)" autocomplete="off">
     </label>

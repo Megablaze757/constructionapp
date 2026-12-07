@@ -575,6 +575,52 @@ Recording a payment needs `write`, so an office login can do it. Setting
 someone's deduction rate, or the employer reference the return is filed under,
 needs `money` — a wrong answer there is a wrong tax return in the owner's name.
 
+## VAT
+
+Set your VAT position on the **Cash** screen. With it off, VAT is never
+mentioned anywhere — no invoice carries it and the reverse charge never comes
+up. With it on, every invoice asks what it needs to decide the treatment.
+
+### The domestic reverse charge
+
+Since March 2021 most construction work billed to another building business is
+reverse-charged: you show the VAT but do not charge it, and your customer pays
+it to HMRC. The decision runs in this order, and the order matters:
+
+1. **Not VAT registered** → no VAT. Nothing else applies.
+2. **Zero-rated or outside the scope** → charged normally at 0%. Zero-rated
+   work is *excluded* from the reverse charge by s55A, because there is no VAT
+   for the customer to account for. This is the one most often got wrong.
+3. **Customer not VAT registered** → charge normally. Most domestic work.
+4. **Customer told you in writing they are an end user or intermediary** →
+   charge normally. It has to be in writing, and they are never obliged to
+   give one — without it, you apply the charge.
+5. **Otherwise**, standard or reduced-rated construction between two
+   VAT-registered businesses in the CIS chain → **reverse charge**.
+
+Note that the reduced 5% rate *is* reverse-chargeable while the zero rate is
+not; they are easy to lump together and they behave differently.
+
+### What it will not decide
+
+Whether work is standard, reduced or zero-rated. That turns on what the
+building is and what is being done to it, and it is not inferable from a quote.
+You say which; the answer is recorded with the invoice along with the reason it
+was treated as it was, so it can be re-read in two years by somebody who was
+not there.
+
+### What `amount` means on an invoice
+
+What the customer owes **you**. For a normal invoice that is the gross. Under
+the reverse charge the customer settles the VAT with HMRC directly, so it is
+the net — chasing them for the gross would be chasing money they do not owe.
+Keeping `amount` as "what is owed" is what lets the cash screen stay correct
+without knowing anything about VAT.
+
+The rules were checked against HMRC's VAT reverse charge technical guide and
+the VATREVCON manual on the date in `REVIEWED` in `worker/src/vat.js`;
+`worker/test/vat.test.js` walks the whole decision, exclusions included.
+
 ## Security notes
 
 - **The client quote page never receives cost or margin.** The API builds the

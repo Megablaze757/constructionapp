@@ -85,6 +85,23 @@ function render(cash) {
     b.addEventListener('click', () => setStatus(b.dataset.send, 'sent')));
 }
 
+/**
+ * What the invoice says about VAT, in the list.
+ *
+ * An invoice raised before VAT was set up has no treatment recorded, and says
+ * nothing rather than implying there was no VAT on it.
+ */
+function vatNote(i) {
+  if (!i.vat) return '';
+  if (i.vat.treatment === 'reverse_charge') {
+    return ` (net; ${price(i.vat.vat)} VAT for them to account for)`;
+  }
+  if (i.vat.treatment === 'normal' && i.vat.vat > 0) {
+    return ` (incl. ${price(i.vat.vat)} VAT)`;
+  }
+  return '';
+}
+
 function invoiceRow(i) {
   const cls = i.settled ? 'badge-ok' : i.overdue ? 'badge-bad' : 'badge-warn';
   const state = i.settled ? 'paid'
@@ -96,10 +113,11 @@ function invoiceRow(i) {
         <span>${esc(i.client_name)}</span>
         <span class="badge ${cls}">${esc(state)}</span>
         ${i.part_paid ? '<span class="tag">part paid</span>' : ''}
+        ${i.vat && i.vat.treatment === 'reverse_charge' ? '<span class="tag">reverse charge</span>' : ''}
       </div>
       <div class="line-price">${price(i.outstanding || i.amount)}</div>
       <div class="line-qty">
-        ${esc(i.number)} · ${price(i.amount)}
+        ${esc(i.number)} · ${price(i.amount)}${vatNote(i)}
         ${i.due_on ? ` · due ${esc(formatDate(i.due_on))}` : ''}
         ${i.site_address ? ` · ${esc(i.site_address)}` : ''}
       </div>
@@ -149,12 +167,18 @@ paymentDialog.addEventListener('close', async () => {
 const invoiceDialog = $('invoice-dialog');
 
 $('add-btn').addEventListener('click', () => {
+  $('i-vat-block').hidden = !vatCfg.registered;
   $('i-job').innerHTML = '<option value="">Not linked to a job</option>'
     + jobs.map((j) => `<option value="${esc(j.id)}">${esc(j.client_name)} — ${esc(j.site_address || j.job_type)}</option>`).join('');
   $('i-client').value = '';
   $('i-amount').value = '';
   $('i-due').value = '';
   $('i-sent').checked = true;
+  $('i-customer-vat').checked = false;
+  $('i-customer-cis').checked = false;
+  $('i-customer-vatno').value = '';
+  $('i-reason').value = '';
+  onVatChange();
   invoiceDialog.showModal();
 });
 
@@ -168,18 +192,31 @@ $('i-job').addEventListener('change', () => {
 
 invoiceDialog.addEventListener('close', async () => {
   if (invoiceDialog.returnValue !== 'save') return;
-  const amount = Number($('i-amount').value);
-  if (!Number.isFinite(amount) || amount <= 0) return banner('bad', 'Enter the invoice amount.');
+  const net = Number($('i-amount').value);
+  if (!Number.isFinite(net) || net <= 0) return banner('bad', 'Enter the invoice amount.');
   if (!$('i-client').value.trim() && !$('i-job').value) return banner('bad', 'Enter a client name.');
 
   try {
-    await api.createInvoice({
+    const res = await api.createInvoice({
       job_id: $('i-job').value || null,
       client_name: $('i-client').value.trim(),
-      amount,
+      net,
       due_on: $('i-due').value.trim() || null,
       status: $('i-sent').checked ? 'sent' : 'draft',
+      vat_rate_key: $('i-rate').value || 'standard',
+      customer_vat_registered: $('i-customer-vat').checked,
+      customer_cis_registered: $('i-customer-vat').checked && $('i-customer-cis').checked,
+      customer_vat_number: $('i-customer-vatno').value.trim() || null,
+      not_reverse_charge_reason: $('i-reason').value || null,
     });
+    // The treatment is the part worth confirming out loud: the owner has just
+    // made a tax decision, and this is the moment to see what it was.
+    if (res.vat && res.vat.treatment !== 'none') {
+      banner(res.blockers?.length ? 'warn' : 'ok',
+        `<strong>${res.vat.reverse_charge ? 'Reverse charge' : `VAT at ${Math.round(res.vat.rate * 100)}%`}.</strong> `
+        + `${esc(res.vat.because)}`
+        + (res.blockers?.length ? `<br><strong>Before it goes out:</strong> ${res.blockers.map(esc).join('; ')}.` : ''));
+    }
     await load();
   } catch (err) { reportError(err); }
 });
@@ -233,3 +270,92 @@ async function loadCis() {
 }
 
 loadCis();
+
+/* ------------------------------------------------------------------- VAT */
+
+/**
+ * The VAT half of this screen.
+ *
+ * The decision is made on the Worker (worker/src/vat.js) so there is one
+ * answer rather than two. What happens here is asking the questions it needs,
+ * and showing the answer before the invoice exists rather than after — because
+ * the owner is making a tax decision, and a number appearing with no
+ * explanation is how the wrong one gets made twice.
+ */
+let vatCfg = { registered: false, rates: {}, reasons: {} };
+
+async function loadVat() {
+  try {
+    vatCfg = await api.vat();
+  } catch {
+    return;   // the rest of the cash screen is still useful
+  }
+  $('vat-registered').checked = vatCfg.registered;
+  $('vat-number').value = vatCfg.vat_number || '';
+  $('vat-number-row').hidden = !vatCfg.registered;
+  $('vat-note').textContent = vatCfg.registered
+    ? vatCfg.disclaimer
+    : 'While this is off, no invoice carries VAT and the reverse charge never comes up.';
+
+  $('i-rate').innerHTML = Object.entries(vatCfg.rates)
+    .map(([k, r]) => `<option value="${esc(k)}">${esc(r.label)}</option>`).join('');
+  $('i-reason').innerHTML = '<option value="">No — apply the reverse charge</option>'
+    + Object.entries(vatCfg.reasons)
+      .filter(([k]) => k !== 'not_vat_registered' && k !== 'not_cis')
+      .map(([k, label]) => `<option value="${esc(k)}">${esc(label)}</option>`).join('');
+}
+
+$('vat-registered').addEventListener('change', () => {
+  $('vat-number-row').hidden = !$('vat-registered').checked;
+});
+
+$('save-vat').addEventListener('click', async () => {
+  try {
+    await api.saveSettings({
+      vat_registered: $('vat-registered').checked ? '1' : '0',
+      vat_number: $('vat-number').value.trim(),
+    });
+    await loadVat();
+    banner('ok', 'Saved. Invoices from here on will be treated accordingly.');
+  } catch (err) { reportError(err); }
+});
+
+/**
+ * Work the treatment out as the questions are answered.
+ *
+ * This repeats the Worker's rules, which is a duplication worth being honest
+ * about: it exists so the owner sees the answer before committing, and the
+ * Worker's is the one that counts. The invoice is created from the Worker's
+ * decision, never from this.
+ */
+function onVatChange() {
+  if (!vatCfg.registered) return;
+  const rateKey = $('i-rate').value || 'standard';
+  const spec = vatCfg.rates[rateKey] || {};
+  $('i-rate-blurb').textContent = spec.blurb || '';
+
+  const customerVat = $('i-customer-vat').checked;
+  $('i-cis-row').hidden = !customerVat;
+  $('i-customer-vatno-row').hidden = !customerVat;
+  const inChain = customerVat && $('i-customer-cis').checked && spec.reverse_chargeable;
+  $('i-reason-row').hidden = !inChain;
+
+  const net = Number($('i-amount').value) || 0;
+  const vat = Math.round(net * (spec.rate ?? 0) * 100) / 100;
+  const reverse = inChain && !$('i-reason').value;
+
+  if (!net) { $('i-vat-preview').textContent = 'Enter the amount to see the VAT.'; return; }
+  $('i-vat-preview').innerHTML = reverse
+    ? `<strong>Reverse charge.</strong> You show VAT of ${price(vat)} but do not charge it — `
+      + `they pay it to HMRC. They owe you <strong>${price(net)}</strong>.`
+    : (spec.rate
+      ? `VAT at ${Math.round(spec.rate * 100)}%: ${price(vat)}. They owe you <strong>${price(net + vat)}</strong>.`
+      : `No VAT on this one. They owe you <strong>${price(net)}</strong>.`);
+}
+
+for (const id of ['i-rate', 'i-customer-vat', 'i-customer-cis', 'i-reason', 'i-amount']) {
+  $(id).addEventListener('change', onVatChange);
+  $(id).addEventListener('input', onVatChange);
+}
+
+loadVat();
