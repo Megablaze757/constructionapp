@@ -20,6 +20,7 @@ const JOURNEYS = [
   ['Accounts — two people, two logins, one business', './accounts.mjs'],
   ['CIS — deductions, the monthly return, and the statements', './cis.mjs'],
   ['VAT — the reverse charge, and what is actually owed', './vat.mjs'],
+  ['VAT return — the nine boxes, and what is not in them', './vat-return.mjs'],
 ];
 
 const only = process.argv[2];

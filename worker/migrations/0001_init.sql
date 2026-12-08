@@ -21,6 +21,7 @@ DROP TABLE IF EXISTS invoices;         -- 0004
 DROP TABLE IF EXISTS invoice_vat;            -- 0010, before invoices
 DROP TABLE IF EXISTS sessions;               -- 0009, before users
 DROP TABLE IF EXISTS user_passwords;         -- 0009, likewise
+DROP TABLE IF EXISTS subcontractor_payment_vat; -- 0011, before its payments
 DROP TABLE IF EXISTS subcontractor_payments; -- 0008, before people
 DROP TABLE IF EXISTS subcontractor_cis;      -- 0008, likewise
 DROP TABLE IF EXISTS settings;               -- 0008

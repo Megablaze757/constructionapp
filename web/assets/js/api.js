@@ -332,6 +332,7 @@ export const api = {
   cisStatement: (personId, month) =>
     request(`/api/cis/statements/${personId}${month ? `?month=${encodeURIComponent(month)}` : ''}`),
   vat: () => request('/api/vat'),
+  vatReturn: (period) => request(`/api/vat/return${period ? `?period=${encodeURIComponent(period)}` : ''}`),
   settings: () => request('/api/settings'),
   saveSettings: (body) => request('/api/settings', { method: 'PATCH', body }),
 

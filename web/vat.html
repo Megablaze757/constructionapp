@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1a56db">
+<title>VAT return — BuilderOS</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/app.css">
+<script src="config.js"></script>
+</head>
+<body>
+<div class="shell">
+  <div class="topbar">
+    <a class="back" href="cash.html" aria-label="Back to cash">←</a>
+    <h1>VAT return</h1>
+  </div>
+
+  <div id="banner"></div>
+
+  <!-- Said before the numbers, not after them. -->
+  <div class="card">
+    <div class="card-body">
+      <div class="notice notice-warn" id="cannot-file"></div>
+    </div>
+  </div>
+
+  <div class="card" id="deadline-card" hidden>
+    <div class="card-body" id="deadline"></div>
+  </div>
+
+  <div class="card">
+    <h2>Period</h2>
+    <div class="card-body">
+      <label class="sr-only" for="period">VAT period</label>
+      <select id="period"></select>
+      <label>Your VAT periods
+        <select id="scheme"></select>
+      </label>
+      <p class="muted">On your VAT certificate and in your HMRC online account.</p>
+      <button class="btn" id="save-scheme" type="button">Save</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>The boxes <span class="badge" id="box5-badge">—</span></h2>
+    <div class="card-body" id="boxes"></div>
+  </div>
+
+  <div class="card">
+    <h2>Where box 1 and box 4 come from</h2>
+    <div class="card-body" id="workings"></div>
+  </div>
+
+  <div class="card">
+    <h2>What is not in these figures</h2>
+    <div class="card-body" id="gaps"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-body">
+      <button class="btn" id="copy-boxes" type="button">Copy the nine boxes</button>
+      <p class="muted" id="reviewed"></p>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="assets/js/vat.js"></script>
+
+<nav class="bottom-nav" aria-label="Mobile Navigation">
+  <a href="dashboard.html"><span class="bottom-nav-icon">📊</span>Dashboard</a>
+  <a href="index.html"><span class="bottom-nav-icon">📋</span>Quotes</a>
+  <a href="jobs.html"><span class="bottom-nav-icon">🏗️</span>Jobs</a>
+  <a href="cash.html" class="active"><span class="bottom-nav-icon">💷</span>Cash</a>
+  <a href="sops.html"><span class="bottom-nav-icon">✅</span>SOPs</a>
+</nav>
+</body>
+</html>

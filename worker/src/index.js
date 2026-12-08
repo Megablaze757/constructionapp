@@ -44,6 +44,10 @@ import {
   VAT_RATES, VAT_RATE_KEYS, END_USER_REASONS, REVIEWED as VAT_REVIEWED,
 } from './vat.js';
 import {
+  vatPeriodFor, previousVatPeriod, vatReturn,
+  VAT_SCHEMES, VAT_SCHEME_KEYS, REVIEWED as VAT_RETURN_REVIEWED,
+} from './vat-return.js';
+import {
   calculateDeduction, monthlyReturn, statementFor, taxMonthFor, previousTaxMonth,
   CIS_STATUSES, CIS_STATUS_KEYS, REVIEWED as CIS_REVIEWED,
 } from './cis.js';
@@ -802,9 +806,39 @@ async function ownerRoutes(path, request, env, ctxo) {
         row.net_paid, row.materials_evidence, row.note,
       ).run();
 
+      // The VAT side of the same payment. A VAT-registered subcontractor
+      // working for you under CIS reverse-charges you: they charge no VAT and
+      // you account for it in box 1 and reclaim it in box 4. Recorded here
+      // because it cannot be worked out later from a payment that shows no
+      // VAT — a zero-rated supply shows no VAT either.
+      const settings = await D1.prepare('SELECT key, value FROM settings').all();
+      const cfg = Object.fromEntries((settings.results ?? []).map((r) => [r.key, r.value]));
+      const weAreRegistered = cfg.vat_registered === '1';
+
+      const reverseCharged = body.reverse_charged === undefined
+        // The ordinary case: both VAT registered, no VAT charged.
+        ? (weAreRegistered && person.vat_registered && calc.vat === 0)
+        : !!body.reverse_charged;
+      const rcRate = reverseCharged
+        ? (Number(body.reverse_charge_rate) || 0.20)
+        : 0;
+      const rcVat = money(calc.gross * rcRate);
+
+      await D1.prepare(
+        `INSERT INTO subcontractor_payment_vat
+           (payment_id, reverse_charged, reverse_charge_vat, reverse_charge_rate)
+         VALUES (?1,?2,?3,?4)`,
+      ).bind(row.id, reverseCharged ? 1 : 0, rcVat, rcRate).run();
+
       return json({
-        payment: row,
-        workings: calc.workings,
+        payment: { ...row, reverse_charged: reverseCharged, reverse_charge_vat: rcVat },
+        workings: [
+          ...calc.workings,
+          ...(reverseCharged
+            ? [`Reverse charge: you account for £${rcVat.toFixed(2)} of VAT at `
+               + `${Math.round(rcRate * 100)}% in box 1 and reclaim it in box 4.`]
+            : []),
+        ],
         tax_month: taxMonthFor(paidOn),
       }, { ...ctxo, status: 201 });
     }
@@ -838,6 +872,58 @@ async function ownerRoutes(path, request, env, ctxo) {
     return fail(404, 'Not found', {}, ctxo);
   }
 
+  if (resource === 'vat' && id === 'return' && method === 'GET') {
+    const url = new URL(request.url);
+    const now = new Date().toISOString().slice(0, 10);
+    const { results: setRows } = await D1.prepare('SELECT key, value FROM settings').all();
+    const cfg = Object.fromEntries((setRows ?? []).map((r) => [r.key, r.value]));
+    const scheme = VAT_SCHEME_KEYS.includes(cfg.vat_scheme) ? cfg.vat_scheme : 'stagger_1';
+
+    let period;
+    try {
+      period = vatPeriodFor(url.searchParams.get('period') || now, scheme);
+    } catch (err) {
+      return fail(400, err.message, {}, ctxo);
+    }
+
+    const invoices = await withVat(D1, await db.listInvoices(D1));
+
+    // Payments to subcontractors, with whatever VAT was recorded against them.
+    const { results: paid } = await D1.prepare(
+      `SELECT p.id, p.paid_on, p.gross, p.vat,
+              COALESCE(v.reverse_charged, 0)    AS reverse_charged,
+              COALESCE(v.reverse_charge_vat, 0) AS reverse_charge_vat
+         FROM subcontractor_payments p
+         LEFT JOIN subcontractor_payment_vat v ON v.payment_id = p.id
+        WHERE p.paid_on >= ?1 AND p.paid_on <= ?2`,
+    ).bind(period.start, period.end).all();
+
+    const purchases = (paid ?? []).map((r) => ({
+      ...r,
+      reverse_charged: !!r.reverse_charged,
+      // `gross` on a subcontractor payment is already the figure excluding VAT.
+      net_excluding_vat: r.gross,
+    }));
+
+    return json({
+      ...vatReturn({ invoices, purchases, period, today: now }),
+      previous: previousVatPeriod(period),
+      registered: cfg.vat_registered === '1',
+      vat_number: cfg.vat_number || null,
+      schemes: VAT_SCHEMES,
+      scheme,
+      rules_reviewed: VAT_RETURN_REVIEWED,
+      // Said on every response. Under Making Tax Digital a return has to be
+      // filed through compatible software with digital links; this is not
+      // that, and a screen that looked like a return would be worse than no
+      // screen at all.
+      cannot_file: 'This does not file anything and cannot. Making Tax Digital requires '
+        + 'compatible software with digital links to HMRC. These are figures to check against '
+        + 'your books and enter — and they are incomplete, because the app does not record '
+        + 'most of your purchases.',
+    }, ctxo);
+  }
+
   if (resource === 'vat' && method === 'GET') {
     const { results } = await D1.prepare('SELECT key, value FROM settings').all();
     const cfg = Object.fromEntries((results ?? []).map((r) => [r.key, r.value]));
@@ -861,12 +947,15 @@ async function ownerRoutes(path, request, env, ctxo) {
   if (resource === 'settings' && method === 'PATCH') {
     const body = await readJson(request);
     // An allowlist, so a typo cannot quietly create a setting nothing reads.
-    const ALLOWED = ['employer_reference', 'vat_registered', 'vat_number'];
+    const ALLOWED = ['employer_reference', 'vat_registered', 'vat_number', 'vat_scheme'];
     const unknown = Object.keys(body).filter((k) => !ALLOWED.includes(k));
     if (unknown.length) return fail(400, `Not a setting: ${unknown.join(', ')}.`, {}, ctxo);
 
     // A VAT number that is a typo is worse than none: it goes on every invoice
     // and the customer's accountant is the one who finds out.
+    if (body.vat_scheme !== undefined && !VAT_SCHEME_KEYS.includes(String(body.vat_scheme))) {
+      return fail(400, `VAT scheme must be one of: ${VAT_SCHEME_KEYS.join(', ')}.`, {}, ctxo);
+    }
     if (body.vat_number !== undefined) {
       const checked = normaliseVatNumber(body.vat_number);
       if (!checked.ok) return fail(400, checked.error, {}, ctxo);

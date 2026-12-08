@@ -10,7 +10,7 @@
  * at all rather than merely load and then fail.
  */
 
-const CACHE = 'builderos-shell-v16';
+const CACHE = 'builderos-shell-v17';
 const SHELL = [
   './',
   './index.html',
@@ -23,6 +23,7 @@ const SHELL = [
   './sops.html',
   './cash.html',
   './cis.html',
+  './vat.html',
   './crew.html',
   './dashboard.html',
   './automations.html',
@@ -42,6 +43,7 @@ const SHELL = [
   './assets/js/sops.js',
   './assets/js/cash.js',
   './assets/js/cis.js',
+  './assets/js/vat.js',
   './assets/js/crew.js',
   './assets/js/dashboard.js',
   './assets/js/automations.js',
@@ -62,7 +64,7 @@ const SHELL = [
   ...[
     'auth', 'automation', 'cis', 'dashboard', 'db', 'delegation', 'groq', 'http',
     'index', 'invoicing', 'messaging', 'password', 'pricing', 'quote-import', 'reliability',
-    'rule-draft', 'schema', 'templates', 'variance', 'vat',
+    'rule-draft', 'schema', 'templates', 'variance', 'vat', 'vat-return',
   ].map((m) => `./assets/js/worker/${m}.js`),
 ];
 

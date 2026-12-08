@@ -621,6 +621,44 @@ The rules were checked against HMRC's VAT reverse charge technical guide and
 the VATREVCON manual on the date in `REVIEWED` in `worker/src/vat.js`;
 `worker/test/vat.test.js` walks the whole decision, exclusions included.
 
+### The return summary
+
+**Cash → VAT return figures.** It does not file anything and cannot: under
+Making Tax Digital a VAT return goes to HMRC through compatible software with
+digital links, and this is not that. What it does is add up what the app knows,
+box by box, so the figures can be checked against your books and entered.
+
+The two rules it exists to get right are mirror images, and both are easy to
+reverse:
+
+| | box 1 | box 4 | box 6 | box 7 |
+| --- | --- | --- | --- | --- |
+| A reverse-charge **sale** | — | — | net | — |
+| A reverse-charge **purchase** | VAT | VAT | — | net |
+
+A sale you reverse-charged produces no output tax: that VAT is your customer's
+to declare, and putting it in box 1 declares it twice. A purchase a
+subcontractor reverse-charged to you produces output tax you account for in
+box 1 and reclaim in box 4 — net effect nil, but both figures must appear.
+
+Because of that second rule, a payment to a subcontractor records whether it
+was reverse-charged *at the time*. It cannot be worked out afterwards from a
+payment showing no VAT, since a zero-rated supply shows no VAT either.
+
+Periods follow your HMRC stagger (quarters ending Mar/Jun/Sep/Dec, Apr/Jul/
+Oct/Jan, or May/Aug/Nov/Feb) or monthly; it is on your VAT certificate. Return
+and payment are both due one calendar month and seven days after the period
+ends — the same date for each.
+
+**What it cannot see**, stated on the screen every time: materials, plant hire,
+fuel, tools, insurance and the van. The app records what you invoice and what
+you pay subcontractors, and nothing else, so boxes 4 and 7 are understated —
+usually by a lot. It also counts sales by invoice date, which is the wrong
+basis if you are on cash accounting.
+
+Rules checked against VAT Notice 700/12 and Notice 735 on the date in
+`REVIEWED` in `worker/src/vat-return.js`.
+
 ## Security notes
 
 - **The client quote page never receives cost or margin.** The API builds the

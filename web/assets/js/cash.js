@@ -297,6 +297,20 @@ async function loadVat() {
     ? vatCfg.disclaimer
     : 'While this is off, no invoice carries VAT and the reverse charge never comes up.';
 
+  // The return's headline, where the owner already looks for money. Quiet
+  // when it cannot be produced, because a zero here would be a claim.
+  if (vatCfg.registered) {
+    try {
+      const r = await api.vatReturn();
+      $('vat-return-link').hidden = false;
+      $('vat-return-period').textContent = `${r.period.label} — due ${formatDate(r.period.due_by)}`;
+      $('vat-return-box5').textContent =
+        `${price(r.boxes[5].value)} ${r.owes_hmrc ? 'to pay' : 'to reclaim'}`;
+    } catch { /* the figures are a nicety; the VAT switch above is the point */ }
+  } else {
+    $('vat-return-link').hidden = true;
+  }
+
   $('i-rate').innerHTML = Object.entries(vatCfg.rates)
     .map(([k, r]) => `<option value="${esc(k)}">${esc(r.label)}</option>`).join('');
   $('i-reason').innerHTML = '<option value="">No — apply the reverse charge</option>'
